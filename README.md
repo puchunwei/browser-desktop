@@ -77,6 +77,7 @@ docker run -d --name browser-desktop \
 | --- | --- | --- |
 | `DESKTOP_USER` | `browser` | RDP 登录名，也是运行 Chrome 的账号 |
 | `RDP_PORT` / `RDP_BIND_ADDRESS` | `3389` / `0.0.0.0` | 容器内 RDP 监听 |
+| `RDP_CODEC` | `rfx` | GFX 编码顺序：`rfx`（默认）让所有 GFX 客户端走 RFX Progressive（4:4:4），文字色差更低、滚动和视频带宽更高，不会自动切到 H.264；`h264` 优先走 H.264 4:2:0（更省带宽，适合蜂窝网络或常看视频，彩色文字有色边），不支持 H.264 的 GFX 客户端回退到 RFX；非 GFX 客户端两种模式下都用传统 RDP 位图。客户端显示 RFX 有问题时改用 `h264` |
 | `RDP_PASSWORD` | 空 | RDP 密码，至少 20 个字符且不含冒号；每次启动写入 `/data/rdp/password`，改值后重建容器即生效。为空时见下一行 |
 | `RDP_PASSWORD_FILE` | `/data/rdp/password` | 从文件读取密码（如 Docker secret），与 `RDP_PASSWORD` 二选一；都不设时首次启动在默认位置生成随机密码 |
 | `CDP_PORT` / `CDP_BIND_ADDRESS` | `9222` / `127.0.0.1` | CDP 转发，默认只在容器内可用 |
@@ -125,6 +126,13 @@ docker compose start
 - 手机键盘中文通过 RDP Unicode 输入直接送达，不依赖剪贴板。
 - 电脑键盘（Jump Desktop、Windows 远程桌面等发送物理按键的客户端）使用镜像内置的拼音输入法：
   默认英文，按一下 Shift 切换中文，空格或数字键选词，再按 Shift 回到英文。本机输入法对远程桌面不起作用。
+- 编码与清晰度：默认 `RDP_CODEC=rfx` 下所有 GFX 客户端使用 RFX Progressive（不会自动切换 H.264）；`h264` 模式下支持 H.264 的客户端走 H.264，否则回退到 RFX；非 GFX 客户端在两种模式下都使用传统 RDP 位图。镜像同时显式固定了 XSettings 与 fontconfig 的灰度抗锯齿（`hintslight`、`rgba=none`、`lcdnone`）并补充 `Noto Sans` / `Noto Sans CJK SC` 字体顺序。
+  在 1280×720、100% 比例静态文本/彩色文字/1px 细线测试页的 FreeRDP 实测对比中：`rfx`（`/network:lan`）视口平均绝对 RGB 误差为 `1.22`（误差 >16 像素占 `0.45%`）、彩色文字区域平均误差 `2.17`（>16 占 `2.18%`，最大 `42`）、首帧接收 `320 KB`（静止 3 秒 `0 B`）；对比基线 H.264 4:2:0（`ultrafast`）视口 `2.51`（`3.95%`）/ 彩色文字 `4.79`（`14.14%`，最大 `115`）/ 首帧 `262 KB`，以及 `RDP_CODEC=h264`（`veryfast/high`）视口 `2.66`（`4.15%`）/ 彩色文字 `5.09`（`15.02%`，最大 `131`）/ 首帧 `220 KB`；另测 `/network:wan` 的 `rfx`（`lq` 量化表）视口误差 `2.91`、彩色文字 `4.85`（>16 占 `15.22%`）。
+  上述数据仅覆盖所测静态页与 FreeRDP 路径；文字观感仍受客户端设置影响（请开启 Retina/高分辨率选项，不要开启“适应窗口缩放”等本地重采样）。上线前需在实际使用的客户端（如 Jump Desktop）上确认 RFX 显示正常，如遇异常可设置 `RDP_CODEC=h264` 回退。
+- 软件合成与 WebGL：Chrome 启用 `--disable-gpu-compositing` 并保留 SwiftShader，普通页面使用软件合成以降低 CPU 占用，WebGL/WebGL2 页面仍可使用（实测 `SystemInfo.getInfo` 返回 `webgl=enabled_readback`，WebGL2 着色器绘制并 `readPixels` 读回像素颜色一致）。
+  在包含文字、图片与 CSS 动画的长页 15 秒连续滚动实测（FreeRDP 在线）中：
+  - `1280×720 @ 100%`：Chrome 总 CPU 时间从改动前 `65.91s`（`main`，`429.4%`）/ `67.29s`（RFX，`437.5%`）降至 `6.13s`（`40.0%`），GPU 进程从 `61.96s` / `63.10s` 降至 `3.25s`，页面 `requestAnimationFrame` 保持 `50.0 fps`（p95 `20.0 ms`，与 `xorgxrdp` 50 Hz 虚拟显示器刷新率一致）；
+  - `2560×1440 @ 200%`：Chrome 总 CPU 时间从 `66.49s`（`376.9%`）/ `57.23s`（`372.4%`）降至 `16.56s`（`106.0%`），页面 `requestAnimationFrame` 从 `14.6 fps` / `15.7 fps`（p95 `83.3 ms` / `66.8 ms`）变为 `50.0 fps`（p95 `20.0 ms`）。
 
 ## Retina 与桌面比例
 
@@ -197,4 +205,5 @@ docker compose logs --tail 100 browser-desktop
 | `missing RDP password file` | 指定的 `RDP_PASSWORD_FILE` 不存在 |
 | `RDP password must be at least 20 characters` | 加长 `RDP_PASSWORD` 或密码文件内容，且不含冒号 |
 | `set either RDP_PASSWORD or RDP_PASSWORD_FILE` | 两者只能设置一个 |
+| `RDP_CODEC must be rfx or h264` | 将 `RDP_CODEC` 设为 `rfx` 或 `h264` |
 | `must be writable by the desktop user` | 绑定挂载的宿主目录需允许 uid 1000 进入并写入（含各级父目录） |

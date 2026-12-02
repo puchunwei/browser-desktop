@@ -48,6 +48,23 @@ starts in English, and Shift toggles Chinese.
 Configuration, CDP, backup and troubleshooting are documented in the Chinese [README](README.md);
 variable names and log messages are identical. Security notes: [SECURITY.md](SECURITY.md).
 
+## Codec order, font rendering and software compositing
+
+- `RDP_CODEC` defaults to `rfx` (valid values: `rfx`, `h264`):
+  - `rfx` (default): all GFX clients negotiate RFX Progressive (4:4:4) and will not auto-switch to H.264. It preserves chroma for text and thin strokes at higher bandwidth during scrolling or video. If a client has display issues with RFX, set `RDP_CODEC=h264`.
+  - `h264`: clients supporting H.264 negotiate H.264 4:2:0 (lower bandwidth for cellular networks or frequent video, with chroma fringing on colored text), while GFX clients without H.264 fall back to RFX.
+  - Non-GFX clients use legacy RDP bitmaps under both modes.
+- Font rendering explicitly sets grayscale antialiasing (`antialias=true`, `hinting=true`, `hintstyle=hintslight`, `rgba=none`, `lcdfilter=lcdnone`) in both XSettings and fontconfig, with `sans-serif` preferring `Noto Sans` and falling back to `Noto Sans CJK SC`.
+- Measured on a static 1280×720@100% test page (light/dark panels, 12/14/16px CJK+Latin text, red/blue/green text, 1px lines and SVG icons) with FreeRDP 3.15:
+  - `rfx` (`/network:lan`): viewport mean absolute RGB error `1.22` (`0.45%` pixels >16), colored text mean error `2.17` (`2.18%` >16, max `42`), initial settled frame `320 KB` (`0 B` over 3 s stationary).
+  - Baseline `avc420` (`ultrafast`) / `RDP_CODEC=h264` (`veryfast/high`): viewport `2.51` / `2.66` (`3.95%` / `4.15%` >16), colored text `4.79` / `5.09` (`14.14%` / `15.02%` >16, max `115` / `131`), initial settled frame `262 KB` / `220 KB`.
+  - `rfx` (`/network:wan`, `lq` quantization table): viewport `2.91`, colored text `4.85` (`15.22%` >16).
+  - Client display settings (enable Retina/high-resolution, avoid fit-to-window scaling) still affect perceived sharpness. Verify RFX rendering in your actual client (such as Jump Desktop) before production rollout.
+- Software compositing: Chrome runs with `--disable-gpu-compositing` while keeping SwiftShader so regular pages use software compositing to reduce CPU usage and WebGL/WebGL2 pages remain available (`SystemInfo.getInfo` reports `webgl=enabled_readback`, verified with a WebGL2 shader draw and `readPixels`).
+  In a 15-second continuous scroll test (text, images, CSS animations, live FreeRDP viewer):
+  - `1280×720 @ 100%`: total Chrome CPU time dropped from `65.91 s` (`main`, `429.4%`) / `67.29 s` (pre-change RFX, `437.5%`) to `6.13 s` (`40.0%`), GPU process from `61.96 s` / `63.10 s` to `3.25 s`, sustaining `50.0 fps` (p95 `20.0 ms`, matching xorgxrdp's 50 Hz virtual display).
+  - `2560×1440 @ 200%`: total Chrome CPU time dropped from `66.49 s` (`376.9%`) / `57.23 s` (`372.4%`) to `16.56 s` (`106.0%`), with `requestAnimationFrame` moving from `14.6 fps` / `15.7 fps` (p95 `83.3 ms` / `66.8 ms`) to `50.0 fps` (p95 `20.0 ms`).
+
 ## Retina and desktop density
 
 Resolution controls transmitted pixels; desktop density controls the logical size of the
