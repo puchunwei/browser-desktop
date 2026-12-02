@@ -102,6 +102,79 @@ if in_c alice grep -Eq 'action name="(Iconify|ToggleShowDesktop)"|client-menu|<t
 fi
 [[ "$(in_c alice cat /etc/timezone)" == Asia/Shanghai ]] || fail 'timezone not applied'
 in_c alice curl -fsS http://127.0.0.1:9222/json/version >/dev/null || fail 'CDP not reachable inside the container'
+# Fontconfig and XSettings font rendering defaults.
+[[ "$(in_c alice sh -c 'fc-match -s sans-serif | head -1')" == *'"Noto Sans"'* ]] \
+    || fail 'sans-serif does not prefer Noto Sans'
+[[ "$(in_c alice fc-match sans-serif:lang=zh-cn)" == *'"Noto Sans CJK SC"'* ]] \
+    || fail 'sans-serif:lang=zh-cn does not match Noto Sans CJK SC'
+fc_props="$(in_c alice sh -c "fc-match -v sans-serif | grep -E 'rgba|hintstyle|antialias|hinting|lcdfilter'")"
+grep -qE 'antialias: True' <<<"$fc_props" || fail "fontconfig antialias mismatch: $fc_props"
+grep -qE 'hinting: True' <<<"$fc_props" || fail "fontconfig hinting mismatch: $fc_props"
+grep -qE 'hintstyle: 1\(' <<<"$fc_props" || fail "fontconfig hintstyle is not hintslight: $fc_props"
+grep -qE 'rgba: 5\(' <<<"$fc_props" || fail "fontconfig rgba is not none: $fc_props"
+grep -qE 'lcdfilter: 0\(' <<<"$fc_props" || fail "fontconfig lcdfilter is not lcdnone: $fc_props"
+xsettings_conf="$(in_c alice /usr/sbin/runuser -u alice -- cat /run/browser-desktop/xsettings.conf)"
+grep -qxF 'Xft/Antialias 1' <<<"$xsettings_conf" || fail 'XSettings missing Xft/Antialias 1'
+grep -qxF 'Xft/Hinting 1' <<<"$xsettings_conf" || fail 'XSettings missing Xft/Hinting 1'
+grep -qxF 'Xft/HintStyle "hintslight"' <<<"$xsettings_conf" || fail 'XSettings missing Xft/HintStyle "hintslight"'
+grep -qxF 'Xft/RGBA "none"' <<<"$xsettings_conf" || fail 'XSettings missing Xft/RGBA "none"'
+in_c alice pgrep -u alice -x xsettingsd >/dev/null || fail 'xsettingsd is not running as alice'
+in_c alice /usr/sbin/runuser -u alice -- sh -c '
+    set -a; . /run/browser-desktop/session; set +a
+    python3 -I - <<'\''PY'\''
+import ctypes, struct
+x = ctypes.CDLL("libX11.so.6")
+x.XOpenDisplay.argtypes, x.XOpenDisplay.restype = [ctypes.c_char_p], ctypes.c_void_p
+x.XDefaultScreen.argtypes, x.XDefaultScreen.restype = [ctypes.c_void_p], ctypes.c_int
+x.XInternAtom.argtypes, x.XInternAtom.restype = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int], ctypes.c_ulong
+x.XGetSelectionOwner.argtypes, x.XGetSelectionOwner.restype = [ctypes.c_void_p, ctypes.c_ulong], ctypes.c_ulong
+x.XGetWindowProperty.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_long, ctypes.c_long,
+    ctypes.c_int, ctypes.c_ulong, ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.c_int),
+    ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.c_void_p)]
+x.XGetWindowProperty.restype = ctypes.c_int
+x.XFree.argtypes = [ctypes.c_void_p]
+x.XCloseDisplay.argtypes = [ctypes.c_void_p]
+d = x.XOpenDisplay(None)
+assert d, "cannot open display"
+try:
+    owner = x.XGetSelectionOwner(d, x.XInternAtom(d, f"_XSETTINGS_S{x.XDefaultScreen(d)}".encode(), 0))
+    assert owner, "no XSettings owner"
+    prop = x.XInternAtom(d, b"_XSETTINGS_SETTINGS", 0)
+    atype, afmt = ctypes.c_ulong(), ctypes.c_int()
+    nitems, bytes_after = ctypes.c_ulong(), ctypes.c_ulong()
+    data = ctypes.c_void_p()
+    rc = x.XGetWindowProperty(d, owner, prop, 0, 16384, 0, 0, ctypes.byref(atype), ctypes.byref(afmt),
+                              ctypes.byref(nitems), ctypes.byref(bytes_after), ctypes.byref(data))
+    assert rc == 0 and nitems.value >= 12 and data.value, "failed to read _XSETTINGS_SETTINGS"
+    raw = ctypes.string_at(data.value, nitems.value)
+    x.XFree(data)
+finally:
+    x.XCloseDisplay(d)
+endian = "<" if raw[0] == 0 else ">"
+count, = struct.unpack_from(endian + "I", raw, 8)
+pos, parsed = 12, {}
+for _ in range(count):
+    kind = raw[pos]
+    name_len, = struct.unpack_from(endian + "H", raw, pos + 2)
+    name = raw[pos + 4:pos + 4 + name_len].decode("ascii", "replace")
+    pos += 4 + ((name_len + 3) & ~3) + 4
+    if kind == 0:
+        val, = struct.unpack_from(endian + "i", raw, pos); pos += 4
+    elif kind == 1:
+        slen, = struct.unpack_from(endian + "I", raw, pos)
+        val = raw[pos + 4:pos + 4 + slen].decode("utf-8", "replace")
+        pos += 4 + ((slen + 3) & ~3)
+    elif kind == 2:
+        val = struct.unpack_from(endian + "4H", raw, pos); pos += 8
+    else:
+        raise AssertionError(f"unknown xsettings type {kind}")
+    parsed[name] = val
+assert parsed.get("Xft/Antialias") == 1, parsed
+assert parsed.get("Xft/Hinting") == 1, parsed
+assert parsed.get("Xft/HintStyle") == "hintslight", parsed
+assert parsed.get("Xft/RGBA") == "none", parsed
+PY
+' || fail 'live _XSETTINGS_SETTINGS does not match expected font rendering values'
 "${docker[@]}" restart -t 30 "$prefix-alice" >/dev/null
 wait_healthy alice
 [[ "$(in_c alice cat /data/rdp/password)" == "$password" ]] || fail 'password changed across restart'
