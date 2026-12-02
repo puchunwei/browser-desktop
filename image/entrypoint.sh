@@ -116,6 +116,11 @@ case "${CURSOR_STYLE:-arrow}" in
     native) export XCURSOR_PATH=/nonexistent-cursor-themes ;;
     *) fail 'CURSOR_STYLE must be arrow or native' ;;
 esac
+case "${RDP_CODEC:-rfx}" in
+    rfx)  codec_order='[ "RFX", "H.264" ]'; codec_label='RFX, H.264' ;;
+    h264) codec_order='[ "H.264", "RFX" ]'; codec_label='H.264, RFX' ;;
+    *)    fail 'RDP_CODEC must be rfx or h264' ;;
+esac
 [[ "$TZ" =~ ^[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*$ && -f "/usr/share/zoneinfo/$TZ" ]] || fail "unknown TZ $TZ"
 [[ "$(stat -f -c %T /run/xrdp 2>/dev/null || true)" == tmpfs ]] \
     || fail '/run/xrdp must be a tmpfs: add --tmpfs /run/xrdp:rw,nosuid,nodev,size=16m,mode=0755'
@@ -197,12 +202,8 @@ sed -i "/^\[Globals\]/,/^\[/ s|^port=.*|port=tcp://${RDP_BIND_ADDRESS}:${RDP_POR
 sed -i 's/^rdpdr=.*/rdpdr=false/;s/^rdpsnd=.*/rdpsnd=false/' /etc/xrdp/xrdp.ini
 
 # GFX codec order. RFX Progressive keeps full chroma for text; H.264 is 4:2:0.
-# xrdp falls back to the next entry when the client does not support the first.
-case "${RDP_CODEC:-rfx}" in
-    rfx)  codec_order='[ "RFX", "H.264" ]'; codec_label='RFX, H.264' ;;
-    h264) codec_order='[ "H.264", "RFX" ]'; codec_label='H.264, RFX' ;;
-    *)    fail 'RDP_CODEC must be rfx or h264' ;;
-esac
+# In xrdp 0.10.6.1, rfx mode serves RFX to all GFX clients; h264 mode uses H.264
+# when supported and falls back to RFX for GFX clients that disable AVC.
 python3 -I - "${RDP_CODEC:-rfx}" "$codec_order" <<'PYTHON' || fail 'failed to configure /etc/xrdp/gfx.toml'
 import os, re, stat, sys
 from pathlib import Path
