@@ -60,6 +60,8 @@ if [[ "${VERIFY_SANDBOX:-1}" == 1 ]]; then
     node "$HERE/sandbox.mjs" "$cdp_port" "$evidence/sandbox.json" \
         || fail 'Chrome sandbox is disabled'
 fi
+node "$HERE/webgl-check.mjs" "$cdp_port" "$evidence/webgl.json" \
+    || fail 'Chrome WebGL2 verification failed'
 cursor_style="$(in_box printenv CURSOR_STYLE)"
 desktop_user="$(in_box printenv DESKTOP_USER || echo browser)"
 case "$cursor_style" in

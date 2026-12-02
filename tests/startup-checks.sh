@@ -86,6 +86,7 @@ grep -qF 'browser-desktop: GFX codec order RFX, H.264' <<<"$logs" || fail 'defau
 in_c alice grep -qxF 'order = [ "RFX", "H.264" ]' /etc/xrdp/gfx.toml || fail 'default GFX codec order is not RFX first'
 grep -q 'Chrome sandbox unavailable' <<<"$logs" || fail 'missing sandbox fallback warning'
 in_c alice pgrep -u alice -x chrome >/dev/null || fail 'Chrome is not running as alice'
+in_c alice pgrep -a -u alice -x chrome | grep -q -- '--disable-gpu-compositing' || fail 'Chrome is missing --disable-gpu-compositing'
 in_c alice pgrep -a -u alice -x chrome | grep -q -- '--no-sandbox' || fail 'fallback did not add --no-sandbox'
 if in_c alice sh -c 'command -v x11vnc || command -v vncpasswd || command -v chromium'; then
     fail 'VNC tools or Debian Chromium are still installed'
