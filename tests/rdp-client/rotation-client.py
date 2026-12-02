@@ -21,7 +21,8 @@ args = [f'/v:{host}:{port}', '/u:' + os.environ.get('RDP_USER', 'browser'), '/p:
         '/cert:ignore', '/size:1280x720', '/dynamic-resolution',
         '-decorations', '/log-level:INFO']
 if codec == 'basic':
-    args += ['/network:modem', '-gfx', '-rfx']
+    # Omit all /gfx options: FreeRDP 3.15 enables GFX even when passed -gfx.
+    args += ['/bpp:32', '/network:modem', '-rfx', '-nsc', '/cache:bitmap:off']
 elif codec == 'avc420':
     args += ['/network:lan', '/gfx:AVC420']
 else:

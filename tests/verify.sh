@@ -120,6 +120,10 @@ for codec in basic rfx; do
     if [[ "$codec" == rfx ]]; then
         grep -qF 'Matched RFX mode' "$evidence/rotation-$codec/xrdp.log" \
             || fail "rfx rotation did not negotiate RFX mode; see $evidence/rotation-$codec/xrdp.log"
+    elif [[ "$codec" == basic ]]; then
+        if grep -Eq 'xrdp_mm_egfx_caps_advertise|Matched (RFX|H264) mode' "$evidence/rotation-$codec/xrdp.log"; then
+            fail "basic rotation unexpectedly negotiated GFX; see $evidence/rotation-$codec/xrdp.log"
+        fi
     fi
     node "$HERE/rotation-target.mjs" close "$cdp_port" "$evidence/rotation-target.json"
     rm "$evidence/rotation-target.json"
