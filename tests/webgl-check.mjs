@@ -30,9 +30,9 @@ const html = `<!doctype html><meta charset="utf-8"><title>WebGL2 verification</t
 
 const { targetId } = await cdpCall(webSocketDebuggerUrl, 'Target.createTarget', {
     url: `data:text/html;charset=utf-8,${encodeURIComponent(html)}`,
+    background: true,
 });
 try {
-    await cdpCall(webSocketDebuggerUrl, 'Target.activateTarget', { targetId });
     await new Promise((r) => setTimeout(r, 500));
     const pages = await (await fetch(`${base}/json/list`)).json();
     const page = pages.find((p) => p.id === targetId);
@@ -102,7 +102,7 @@ try {
     const json = JSON.stringify(result);
     if (outFile) writeFileSync(outFile, json + '\n', { mode: 0o600 });
     console.log(json);
-    if (!result.passed) process.exit(1);
+    if (!result.passed) process.exitCode = 1;
 } finally {
     await cdpCall(webSocketDebuggerUrl, 'Target.closeTarget', { targetId }).catch(() => {});
 }
