@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Measurement tool only: records pixel fidelity and RDP traffic metrics without
+# pass/fail thresholds. Do not use this script as a CI/regression pass-fail gate.
+#
 # Measure decoded text/chroma fidelity and stable-frame RDP bytes across four groups
 # on the same static test page at 1280x720@100%:
 #   1. avc420_legacy : baseline image (default H.264 ultrafast/baseline)
@@ -77,7 +80,7 @@ start_server() {
     active_container="$cname"
     active_id_file="$id_file"
     "${docker[@]}" run -d --name "$cname" --label browser-desktop.test=text-quality \
-        --shm-size 2g --tmpfs /run/xrdp:rw,nosuid,nodev,size=16m,mode=0755 \
+        --shm-size 2g --tmpfs /run/xrdp:rw,nosuid,nodev,size=64m,mode=0755 \
         --security-opt "seccomp=$REPO/seccomp/chrome.json" \
         -p "127.0.0.1:$rdp_port:3389" -p "127.0.0.1:$cdp_port:9222" \
         "${env_args[@]}" "$img" > "$id_file"

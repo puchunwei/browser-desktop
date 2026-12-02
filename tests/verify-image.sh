@@ -31,7 +31,7 @@ cleanup() {
 }
 trap cleanup EXIT
 "${docker[@]}" run -d --name "$name" --label browser-desktop.test=verify \
-    --shm-size 2g --tmpfs /run/xrdp:rw,nosuid,nodev,size=16m,mode=0755 \
+    --shm-size 2g --tmpfs /run/xrdp:rw,nosuid,nodev,size=64m,mode=0755 \
     --security-opt "seccomp=$REPO/seccomp/chrome.json" \
     -p "127.0.0.1:$rdp_port:3389" -p "127.0.0.1:$cdp_port:9222" \
     -v "$HERE/xorg-test-entrypoint.sh:/test-entrypoint.sh:ro" \
@@ -53,7 +53,7 @@ cleanup_disposable_server 0 "$name" "$evidence"
 h264_evidence="$evidence/h264"
 mkdir -p "$h264_evidence"
 "${docker[@]}" run -d --name "$h264_name" --label browser-desktop.test=verify-h264 \
-    --shm-size 2g --tmpfs /run/xrdp:rw,nosuid,nodev,size=16m,mode=0755 \
+    --shm-size 2g --tmpfs /run/xrdp:rw,nosuid,nodev,size=64m,mode=0755 \
     --security-opt "seccomp=$REPO/seccomp/chrome.json" \
     -p "127.0.0.1:$rdp_port:3389" -p "127.0.0.1:$cdp_port:9222" \
     -v "$HERE/xorg-test-entrypoint.sh:/test-entrypoint.sh:ro" \
