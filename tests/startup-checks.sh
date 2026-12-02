@@ -58,6 +58,7 @@ expect_refusal root-user 'DESKTOP_USER must match' "${base[@]}" -e DESKTOP_USER=
 expect_refusal system-user 'is a reserved system account' "${base[@]}" -e DESKTOP_USER=xrdp
 expect_refusal missing-secret 'missing RDP password file /run/secrets/rdp' "${base[@]}" -e RDP_PASSWORD_FILE=/run/secrets/rdp
 expect_refusal bad-tz 'unknown TZ' "${base[@]}" -e TZ=Mars/Base
+expect_refusal bad-codec 'RDP_CODEC must be rfx or h264' "${base[@]}" -e RDP_CODEC=bogus
 expect_refusal short-password 'RDP password must be at least 20 characters' "${base[@]}" -e RDP_PASSWORD=too-short
 expect_refusal both-passwords 'set either RDP_PASSWORD or RDP_PASSWORD_FILE' "${base[@]}" \
     -e RDP_PASSWORD=configured-password-0123456789 -e RDP_PASSWORD_FILE=/run/secrets/rdp
@@ -81,8 +82,11 @@ password="$(in_c alice cat /data/rdp/password)"
 logs="$("${docker[@]}" logs "$prefix-alice" 2>&1)"
 if grep -qF -- "$password" <<<"$logs"; then fail 'password appeared in logs'; fi
 grep -q 'RDP TLS certificate SHA256 ' <<<"$logs" || fail 'certificate fingerprint not logged'
+grep -qF 'browser-desktop: GFX codec order RFX, H.264' <<<"$logs" || fail 'default GFX codec order not logged'
+in_c alice grep -qxF 'order = [ "RFX", "H.264" ]' /etc/xrdp/gfx.toml || fail 'default GFX codec order is not RFX first'
 grep -q 'Chrome sandbox unavailable' <<<"$logs" || fail 'missing sandbox fallback warning'
 in_c alice pgrep -u alice -x chrome >/dev/null || fail 'Chrome is not running as alice'
+in_c alice pgrep -a -u alice -x chrome | grep -q -- '--disable-gpu-compositing' || fail 'Chrome is missing --disable-gpu-compositing'
 in_c alice pgrep -a -u alice -x chrome | grep -q -- '--no-sandbox' || fail 'fallback did not add --no-sandbox'
 if in_c alice sh -c 'command -v x11vnc || command -v vncpasswd || command -v chromium'; then
     fail 'VNC tools or Debian Chromium are still installed'
@@ -99,11 +103,103 @@ if in_c alice grep -Eq 'action name="(Iconify|ToggleShowDesktop)"|client-menu|<t
 fi
 [[ "$(in_c alice cat /etc/timezone)" == Asia/Shanghai ]] || fail 'timezone not applied'
 in_c alice curl -fsS http://127.0.0.1:9222/json/version >/dev/null || fail 'CDP not reachable inside the container'
+# Fontconfig and XSettings font rendering defaults.
+[[ "$(in_c alice sh -c 'fc-match -s sans-serif | head -1')" == *'"Noto Sans"'* ]] \
+    || fail 'sans-serif does not prefer Noto Sans'
+[[ "$(in_c alice fc-match sans-serif:lang=zh-cn)" == *'"Noto Sans CJK SC"'* ]] \
+    || fail 'sans-serif:lang=zh-cn does not match Noto Sans CJK SC'
+fc_props="$(in_c alice sh -c "fc-match -v sans-serif | grep -E 'rgba|hintstyle|antialias|hinting|lcdfilter'")"
+grep -qE 'antialias: True' <<<"$fc_props" || fail "fontconfig antialias mismatch: $fc_props"
+grep -qE 'hinting: True' <<<"$fc_props" || fail "fontconfig hinting mismatch: $fc_props"
+grep -qE 'hintstyle: 1\(' <<<"$fc_props" || fail "fontconfig hintstyle is not hintslight: $fc_props"
+grep -qE 'rgba: 5\(' <<<"$fc_props" || fail "fontconfig rgba is not none: $fc_props"
+grep -qE 'lcdfilter: 0\(' <<<"$fc_props" || fail "fontconfig lcdfilter is not lcdnone: $fc_props"
+xsettings_conf="$(in_c alice /usr/sbin/runuser -u alice -- cat /run/browser-desktop/xsettings.conf)"
+grep -qxF 'Xft/Antialias 1' <<<"$xsettings_conf" || fail 'XSettings missing Xft/Antialias 1'
+grep -qxF 'Xft/Hinting 1' <<<"$xsettings_conf" || fail 'XSettings missing Xft/Hinting 1'
+grep -qxF 'Xft/HintStyle "hintslight"' <<<"$xsettings_conf" || fail 'XSettings missing Xft/HintStyle "hintslight"'
+grep -qxF 'Xft/RGBA "none"' <<<"$xsettings_conf" || fail 'XSettings missing Xft/RGBA "none"'
+in_c alice pgrep -u alice -x xsettingsd >/dev/null || fail 'xsettingsd is not running as alice'
+in_c alice /usr/sbin/runuser -u alice -- sh -c '
+    set -a; . /run/browser-desktop/session; set +a
+    python3 -I - <<'\''PY'\''
+import ctypes, struct
+x = ctypes.CDLL("libX11.so.6")
+x.XOpenDisplay.argtypes, x.XOpenDisplay.restype = [ctypes.c_char_p], ctypes.c_void_p
+x.XDefaultScreen.argtypes, x.XDefaultScreen.restype = [ctypes.c_void_p], ctypes.c_int
+x.XInternAtom.argtypes, x.XInternAtom.restype = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int], ctypes.c_ulong
+x.XGetSelectionOwner.argtypes, x.XGetSelectionOwner.restype = [ctypes.c_void_p, ctypes.c_ulong], ctypes.c_ulong
+x.XGetWindowProperty.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_long, ctypes.c_long,
+    ctypes.c_int, ctypes.c_ulong, ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.c_int),
+    ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.c_void_p)]
+x.XGetWindowProperty.restype = ctypes.c_int
+x.XFree.argtypes = [ctypes.c_void_p]
+x.XCloseDisplay.argtypes = [ctypes.c_void_p]
+d = x.XOpenDisplay(None)
+assert d, "cannot open display"
+try:
+    owner = x.XGetSelectionOwner(d, x.XInternAtom(d, f"_XSETTINGS_S{x.XDefaultScreen(d)}".encode(), 0))
+    assert owner, "no XSettings owner"
+    prop = x.XInternAtom(d, b"_XSETTINGS_SETTINGS", 0)
+    atype, afmt = ctypes.c_ulong(), ctypes.c_int()
+    nitems, bytes_after = ctypes.c_ulong(), ctypes.c_ulong()
+    data = ctypes.c_void_p()
+    rc = x.XGetWindowProperty(d, owner, prop, 0, 16384, 0, 0, ctypes.byref(atype), ctypes.byref(afmt),
+                              ctypes.byref(nitems), ctypes.byref(bytes_after), ctypes.byref(data))
+    assert rc == 0 and nitems.value >= 12 and data.value, "failed to read _XSETTINGS_SETTINGS"
+    raw = ctypes.string_at(data.value, nitems.value)
+    x.XFree(data)
+finally:
+    x.XCloseDisplay(d)
+endian = "<" if raw[0] == 0 else ">"
+count, = struct.unpack_from(endian + "I", raw, 8)
+pos, parsed = 12, {}
+for _ in range(count):
+    kind = raw[pos]
+    name_len, = struct.unpack_from(endian + "H", raw, pos + 2)
+    name = raw[pos + 4:pos + 4 + name_len].decode("ascii", "replace")
+    pos += 4 + ((name_len + 3) & ~3) + 4
+    if kind == 0:
+        val, = struct.unpack_from(endian + "i", raw, pos); pos += 4
+    elif kind == 1:
+        slen, = struct.unpack_from(endian + "I", raw, pos)
+        val = raw[pos + 4:pos + 4 + slen].decode("utf-8", "replace")
+        pos += 4 + ((slen + 3) & ~3)
+    elif kind == 2:
+        val = struct.unpack_from(endian + "4H", raw, pos); pos += 8
+    else:
+        raise AssertionError(f"unknown xsettings type {kind}")
+    parsed[name] = val
+assert parsed.get("Xft/Antialias") == 1, parsed
+assert parsed.get("Xft/Hinting") == 1, parsed
+assert parsed.get("Xft/HintStyle") == "hintslight", parsed
+assert parsed.get("Xft/RGBA") == "none", parsed
+PY
+' || fail 'live _XSETTINGS_SETTINGS does not match expected font rendering values'
 "${docker[@]}" restart -t 30 "$prefix-alice" >/dev/null
 wait_healthy alice
 [[ "$(in_c alice cat /data/rdp/password)" == "$password" ]] || fail 'password changed across restart'
 [[ "$(in_c alice id -nu 1000)" == alice ]] || fail 'account changed across restart'
+in_c alice grep -qxF 'order = [ "RFX", "H.264" ]' /etc/xrdp/gfx.toml || fail 'default GFX codec order changed across restart'
 echo 'OK: first start, restart, generated secrets and image contents'
+
+# RDP_CODEC=h264 selects H.264 first and tunes x264 quality settings idempotently.
+"${docker[@]}" run -d --name "$prefix-h264" "${base[@]}" --stop-timeout 30 \
+    -e RDP_CODEC=h264 "$image" >/dev/null
+wait_healthy h264
+logs="$("${docker[@]}" logs "$prefix-h264" 2>&1)"
+grep -qF 'browser-desktop: GFX codec order H.264, RFX' <<<"$logs" || fail 'h264 GFX codec order not logged'
+in_c h264 grep -qxF 'order = [ "H.264", "RFX" ]' /etc/xrdp/gfx.toml || fail 'h264 GFX codec order was not applied'
+in_c h264 grep -qxF 'preset = "veryfast"' /etc/xrdp/gfx.toml || fail 'h264 x264 preset was not set to veryfast'
+in_c h264 grep -qxF 'profile = "high"' /etc/xrdp/gfx.toml || fail 'h264 x264 profile was not set to high'
+in_c h264 grep -qxF 'vbv_max_bitrate = 30000' /etc/xrdp/gfx.toml || fail 'h264 x264 wan vbv_max_bitrate was not set to 30000'
+in_c h264 grep -qxF 'vbv_buffer_size = 3000' /etc/xrdp/gfx.toml || fail 'h264 x264 wan vbv_buffer_size was not set to 3000'
+"${docker[@]}" restart -t 30 "$prefix-h264" >/dev/null
+wait_healthy h264
+in_c h264 grep -qxF 'order = [ "H.264", "RFX" ]' /etc/xrdp/gfx.toml || fail 'h264 GFX codec order changed across restart'
+in_c h264 grep -qxF 'preset = "veryfast"' /etc/xrdp/gfx.toml || fail 'h264 x264 preset changed across restart'
+in_c h264 grep -qxF 'profile = "high"' /etc/xrdp/gfx.toml || fail 'h264 x264 profile changed across restart'
+echo 'OK: RDP_CODEC=h264 configures gfx.toml idempotently'
 
 # A configured password replaces the stored one on every start and never reaches logs or children.
 configured='configured-password-0123456789'

@@ -383,6 +383,18 @@ class DensityTests(unittest.TestCase):
             self.assertIn(f'Gdk/WindowScalingFactor {factor}\n', settings)
             self.assertIn(f'Gdk/UnscaledDPI {unscaled}\n', settings)
 
+    def test_font_rendering_settings_present_for_all_presets(self):
+        expected = (
+            'Xft/Antialias 1\n',
+            'Xft/Hinting 1\n',
+            'Xft/HintStyle "hintslight"\n',
+            'Xft/RGBA "none"\n',
+        )
+        for scale in (100, 150, 200, 300):
+            rendered = self.module.settings(scale)
+            for line in expected:
+                self.assertIn(line, rendered)
+
 
 if __name__ == '__main__':
     unittest.main()

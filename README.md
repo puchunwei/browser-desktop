@@ -77,6 +77,7 @@ docker run -d --name browser-desktop \
 | --- | --- | --- |
 | `DESKTOP_USER` | `browser` | RDP 登录名，也是运行 Chrome 的账号 |
 | `RDP_PORT` / `RDP_BIND_ADDRESS` | `3389` / `0.0.0.0` | 容器内 RDP 监听 |
+| `RDP_CODEC` | `rfx` | GFX 编码顺序：`rfx`（默认）让所有 GFX 客户端走 RFX Progressive（4:4:4），文字色差更低、滚动和视频带宽更高，不会自动切到 H.264；`h264` 优先走 H.264 4:2:0（更省带宽，适合蜂窝网络或常看视频，彩色文字有色边），不支持 H.264 的 GFX 客户端回退到 RFX；非 GFX 客户端两种模式下都用传统 RDP 位图。客户端显示 RFX 有问题时改用 `h264` |
 | `RDP_PASSWORD` | 空 | RDP 密码，至少 20 个字符且不含冒号；每次启动写入 `/data/rdp/password`，改值后重建容器即生效。为空时见下一行 |
 | `RDP_PASSWORD_FILE` | `/data/rdp/password` | 从文件读取密码（如 Docker secret），与 `RDP_PASSWORD` 二选一；都不设时首次启动在默认位置生成随机密码 |
 | `CDP_PORT` / `CDP_BIND_ADDRESS` | `9222` / `127.0.0.1` | CDP 转发，默认只在容器内可用 |
@@ -125,6 +126,22 @@ docker compose start
 - 手机键盘中文通过 RDP Unicode 输入直接送达，不依赖剪贴板。
 - 电脑键盘（Jump Desktop、Windows 远程桌面等发送物理按键的客户端）使用镜像内置的拼音输入法：
   默认英文，按一下 Shift 切换中文，空格或数字键选词，再按 Shift 回到英文。本机输入法对远程桌面不起作用。
+- 编码与字体：默认 `RDP_CODEC=rfx` 下所有 GFX 客户端使用 RFX Progressive（不会自动切换 H.264）；`h264` 模式下支持 H.264 的客户端走 H.264，否则回退到 RFX；非 GFX 客户端在两种模式下都使用传统 RDP 位图。RFX 会增加服务端 `xrdp` 进程的 CPU 占用（见下方滚动实测）。
+  字体方面，Debian 基础镜像本身已启用 `10-hinting-slight`、`10-sub-pixel-none` 与 `10-yes-antialias`（`antialias=True`、`hintstyle=slight`、`rgba=none`），本次在 XSettings 与 fontconfig 中显式固定上述参数并加 `lcdfilter=lcdnone` 主要起防御作用；实际字形变化来自安装 `fonts-noto-core`（镜像净增约 `47.5 MiB`），将西文 `sans-serif` 从 `DejaVu Sans` 替换为 `Noto Sans`（中文仍回退 `Noto Sans CJK SC`），该字体替换本身的清晰度影响未单独测量。
+  在 1280×720、100% 比例静态页（文字/彩色文字/1px 细线/SVG 图标，脚本 [`tests/text-quality-image.sh`](tests/text-quality-image.sh)）的 FreeRDP 3.15 实测中：
+  - `avc420_legacy`（旧镜像 `ghcr.io/puchunwei/browser-desktop:latest` / `c831ad4`，Chrome 157、`DejaVu Sans`）：视口平均绝对 RGB 误差 `2.51`（>16 占 `3.95%`），彩色文字 `4.79`（>16 占 `14.14%`，最大 `115`），首帧接收 `261,553 B`（静止 3 秒 `0 B`）。
+  - `avc420_h264`（新镜像 `RDP_CODEC=h264`，`veryfast/high`，`Noto Sans`）：视口 `2.66`（`4.15%`），彩色文字 `5.09`（`15.02%`，最大 `131`），首帧 `220,238 B`（静止 3 秒有 `297 B` 后续更新，`still_identical_after_3s=false`）。
+  - `rfx`（新镜像默认，`/network:lan`，`Noto Sans`）：视口 `1.22`（`0.45%`），彩色文字 `2.17`（`2.18%`，最大 `42`），首帧 `320,249 B`（静止 3 秒 `0 B`）。因 `avc420_legacy` 与新镜像字形不同，纯编码对比应看同源像素的 `avc420_h264` 与 `rfx`。
+  - `rfx_wan`（新镜像默认，`/network:wan`，使用 `lq` 量化表）：视口 `2.91`（`3.91%`），彩色文字 `4.85`（`15.22%`，最大 `95`），与旧版 AVC420（`4.79`）基本相同；当客户端上报 `WAN` 或 `broadband_high` 时，RFX 的清晰度优势基本消失。
+  上述数据仅覆盖所测静态页与 FreeRDP 路径；文字观感仍受客户端设置影响（请开启 Retina/高分辨率选项，不要开启“适应窗口缩放”等本地重采样）。上线前需在实际使用的客户端（如 Jump Desktop）上确认 RFX 显示正常，如遇异常可设置 `RDP_CODEC=h264` 回退。
+- 软件合成与 WebGL：Chrome 启用 `--disable-gpu-compositing` 并保留 SwiftShader，普通页面使用软件合成以降低 CPU 占用，WebGL/WebGL2 页面仍可使用（实测 `SystemInfo.getInfo` 返回 `webgl=enabled_readback`，后台标签页 WebGL2 着色器绘制并 `readPixels` 读回像素颜色一致）。
+  以下数据由 [`tests/perf-bench-image.sh`](tests/perf-bench-image.sh) 在一次性容器 + FreeRDP 3.15 在线下实测（性能基线镜像为 `c26aa68` 构建的 `density-task2-final`，其 `image/` 与本地 `main` 完全一致，与清晰度基线 `c831ad4` 仅差 Chrome 155 vs 157；客户端实际收到帧率通过 125 Hz 轮询 FreeRDP 窗口中心 32px 竖条的 BLAKE2b 哈希变化测得）：
+  - 连续滚动（长页含文字、SVG 图与 CSS 动画）：
+    - `1280×720 @ 100%`（三组均滚动 `12,350 px` / 19 次手势，耗时 `15.24–15.60 s`）：`main_baseline`（H.264）页内 rAF `57.95 fps`（p95 `16.8 ms`）、客户端实收 `20.57 fps`、Chrome CPU `66.67 s`（`5.398 s / 1000 px`，GPU `62.52 s`）、`xrdp` `2.47 s`；`pre_5_1_rfx`（RFX 改前）rAF `59.81 fps`（p95 `16.7 ms`）、客户端实收 `22.70 fps`、Chrome CPU `66.95 s`（`5.421 s / 1000 px`）、`xrdp` `4.71 s`；`with_5_1_rfx`（加 `--disable-gpu-compositing`）rAF 降至 `50.00 fps`（p95 `20.1 ms`）、客户端实收 `21.40 fps`、Chrome CPU 降至 `6.75 s`（`0.547 s / 1000 px`，GPU `3.48 s`）、`xrdp` `4.17 s`。720p 下页内 rAF 从 `57.95–59.81 fps` 降至 `50.00 fps`，原因是 GPU 合成按 Chrome 自身 ~60 Hz 节拍，而软件合成跟随 X 显示器刷新率（容器内 `xrandr` 实测 `rdp0` 在 `1280x720` 与 `2560x1440` 均为 `50.00* Hz`）；RFX 下客户端实收帧率略有取舍（`22.70 → 21.40 fps`，仍高于 H.264 基线 `20.57 fps`），换取每千像素 Chrome CPU 下降约 90%。
+    - `2560×1440 @ 200%`：`main_baseline`（`15.62 s` 滚 `9,750 px` / 15 次）rAF `14.95 fps`（p95 `66.8 ms`）、客户端实收 `5.13 fps`、Chrome CPU `58.37 s`（`5.987 s / 1000 px`）、`xrdp` `2.62 s`；`pre_5_1_rfx`（`15.27 s` 滚 `9,750 px` / 15 次）rAF `15.49 fps`（p95 `83.3 ms`）、客户端实收 `7.00 fps`、Chrome CPU `57.00 s`（`5.846 s / 1000 px`）、`xrdp` `3.53 s`；`with_5_1_rfx`（`15.65 s` 滚 `12,350 px` / 19 次）rAF `50.00 fps`（p95 `20.1 ms`）、客户端实收 `7.37 fps`、Chrome CPU `16.90 s`（`1.368 s / 1000 px`）、`xrdp` `4.07 s`。
+  - 持续重绘 WebGL2（[`tests/perf-webgl.mjs`](tests/perf-webgl.mjs)，全屏 200 个带纹理动画三角形，RFX，`15.01 s`）：
+    - `1280×720 @ 100%`（`1280×633` 画布）：改前 rAF `55.61 fps`（p95 `33.3 ms`）、客户端实收 `20.26 fps`、Chrome CPU `92.37 s`（GPU `91.43 s`）、`xrdp` `10.86 s`；改后（`enabled_readback`）rAF `49.93 fps`（p95 `20.1 ms`）、客户端实收 `20.66 fps`、Chrome CPU `46.11 s`（GPU `43.79 s`）、`xrdp` `10.80 s`。
+    - `2560×1440 @ 200%`（`2560×1266` 画布）：改前 rAF `13.28 fps`（p95 `100.0 ms`）、客户端实收 `5.47 fps`、Chrome CPU `70.56 s`（GPU `70.14 s`）、`xrdp` `8.05 s`；改后 rAF `21.96 fps`（p95 `60.1 ms`）、客户端实收 `5.41 fps`、Chrome CPU `65.21 s`（GPU `62.62 s`）、`xrdp` `8.57 s`。
 
 ## Retina 与桌面比例
 
@@ -197,4 +214,5 @@ docker compose logs --tail 100 browser-desktop
 | `missing RDP password file` | 指定的 `RDP_PASSWORD_FILE` 不存在 |
 | `RDP password must be at least 20 characters` | 加长 `RDP_PASSWORD` 或密码文件内容，且不含冒号 |
 | `set either RDP_PASSWORD or RDP_PASSWORD_FILE` | 两者只能设置一个 |
+| `RDP_CODEC must be rfx or h264` | 将 `RDP_CODEC` 设为 `rfx` 或 `h264` |
 | `must be writable by the desktop user` | 绑定挂载的宿主目录需允许 uid 1000 进入并写入（含各级父目录） |

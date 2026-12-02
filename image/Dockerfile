@@ -83,7 +83,7 @@ RUN sh /usr/local/sbin/write-sources.sh "$APT_MIRROR" \
     && apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     xrdp=${XRDP_VERSION} xorgxrdp=${XORGXRDP_VERSION} xserver-xorg-core xserver-xorg-legacy \
     openbox supervisor socat curl ca-certificates libnss3-tools openssl xsettingsd \
-    x11-utils x11-xserver-utils xauth fonts-noto-cjk fonts-noto-color-emoji \
+    x11-utils x11-xserver-utils xauth fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji \
     python3 python3-websocket procps ibus ibus-gtk3 ibus-libpinyin dbus-x11 \
     && curl -fL --retry 3 \
         "https://dl.google.com/linux/chrome/deb/pool/main/g/google-chrome-stable/google-chrome-stable_${CHROME_VERSION}_amd64.deb" \
@@ -114,6 +114,7 @@ ENV DESKTOP_USER=browser \
     RDP_STATE_DIR=/data/rdp \
     RDP_BIND_ADDRESS=0.0.0.0 \
     RDP_PORT=3389 \
+    RDP_CODEC=rfx \
     CDP_BIND_ADDRESS=127.0.0.1 \
     CDP_PORT=9222 \
     BROWSER_PROXY_SERVER= \
@@ -132,6 +133,7 @@ COPY image/configure-openbox.py image/configure-cursors.py /usr/local/libexec/
 COPY image/supervisord.conf /etc/supervisor/browser.conf
 COPY image/browser-desktop.gschema.override /usr/share/glib-2.0/schemas/90_browser-desktop.gschema.override
 COPY image/gtk-settings.ini /etc/gtk-3.0/settings.ini
+COPY image/fontconfig/90-browser-desktop.conf /etc/fonts/conf.d/90-browser-desktop.conf
 COPY seccomp/chrome.json /usr/share/browser-desktop/chrome-seccomp.json
 COPY LICENSE NOTICE /usr/share/doc/browser-desktop/
 COPY image/patches/ /usr/share/doc/browser-desktop/patches/

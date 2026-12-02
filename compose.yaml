@@ -23,6 +23,7 @@ services:
       RDP_PASSWORD: ""
       TZ: "Asia/Shanghai"
       LANGUAGE: "zh_CN"             # Chrome UI language
+      # RDP_CODEC: "rfx"            # "rfx" (default, sharper text) or "h264" (lower bandwidth)
       # CDP_BIND_ADDRESS: "0.0.0.0"
     volumes:
       - browser-desktop-data:/data  # profile, downloads, RDP password and TLS identity

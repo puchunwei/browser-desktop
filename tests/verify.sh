@@ -60,6 +60,8 @@ if [[ "${VERIFY_SANDBOX:-1}" == 1 ]]; then
     node "$HERE/sandbox.mjs" "$cdp_port" "$evidence/sandbox.json" \
         || fail 'Chrome sandbox is disabled'
 fi
+node "$HERE/webgl-check.mjs" "$cdp_port" "$evidence/webgl.json" \
+    || fail 'Chrome WebGL2 verification failed'
 cursor_style="$(in_box printenv CURSOR_STYLE)"
 desktop_user="$(in_box printenv DESKTOP_USER || echo browser)"
 case "$cursor_style" in
@@ -101,9 +103,10 @@ for phase in 1 2; do
     cat "$evidence/visual-$phase.log"
 done
 
-for codec in basic avc420; do
+for codec in basic rfx; do
     node "$HERE/rotation-target.mjs" open "$cdp_port" "$evidence/rotation-target.json"
     mkdir -p "$evidence/rotation-$codec"
+    codec_xrdp_lines="$(in_box sh -c 'wc -l < /var/log/xrdp.log')"
     "${docker[@]}" run --rm --init --network host \
         -e RDP_USER="$desktop_user" \
         -v "$(readlink -f "$password_file"):/pw:ro" -v "$evidence/rotation-$codec:/evidence" \
@@ -113,6 +116,15 @@ for codec in basic avc420; do
         > "$evidence/rotation-$codec/result.log" 2>&1 \
         || fail "RDP rotation pixels/input failed; see $evidence/rotation-$codec"
     cat "$evidence/rotation-$codec/result.log"
+    in_box tail -n "+$((codec_xrdp_lines + 1))" /var/log/xrdp.log > "$evidence/rotation-$codec/xrdp.log"
+    if [[ "$codec" == rfx ]]; then
+        grep -qF 'Matched RFX mode' "$evidence/rotation-$codec/xrdp.log" \
+            || fail "rfx rotation did not negotiate RFX mode; see $evidence/rotation-$codec/xrdp.log"
+    elif [[ "$codec" == basic ]]; then
+        if grep -Eq 'xrdp_mm_egfx_caps_advertise|Matched (RFX|H264) mode' "$evidence/rotation-$codec/xrdp.log"; then
+            fail "basic rotation unexpectedly negotiated GFX; see $evidence/rotation-$codec/xrdp.log"
+        fi
+    fi
     node "$HERE/rotation-target.mjs" close "$cdp_port" "$evidence/rotation-target.json"
     rm "$evidence/rotation-target.json"
 done

@@ -116,6 +116,11 @@ case "${CURSOR_STYLE:-arrow}" in
     native) export XCURSOR_PATH=/nonexistent-cursor-themes ;;
     *) fail 'CURSOR_STYLE must be arrow or native' ;;
 esac
+case "${RDP_CODEC:-rfx}" in
+    rfx)  codec_order='[ "RFX", "H.264" ]'; codec_label='RFX, H.264' ;;
+    h264) codec_order='[ "H.264", "RFX" ]'; codec_label='H.264, RFX' ;;
+    *)    fail 'RDP_CODEC must be rfx or h264' ;;
+esac
 [[ "$TZ" =~ ^[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*$ && -f "/usr/share/zoneinfo/$TZ" ]] || fail "unknown TZ $TZ"
 [[ "$(stat -f -c %T /run/xrdp 2>/dev/null || true)" == tmpfs ]] \
     || fail '/run/xrdp must be a tmpfs: add --tmpfs /run/xrdp:rw,nosuid,nodev,size=16m,mode=0755'
@@ -195,6 +200,54 @@ echo "browser-desktop: RDP TLS certificate SHA256 $(openssl x509 -noout -fingerp
 # Drive, sound and printer redirection stay off.
 sed -i "/^\[Globals\]/,/^\[/ s|^port=.*|port=tcp://${RDP_BIND_ADDRESS}:${RDP_PORT}|" /etc/xrdp/xrdp.ini
 sed -i 's/^rdpdr=.*/rdpdr=false/;s/^rdpsnd=.*/rdpsnd=false/' /etc/xrdp/xrdp.ini
+
+# GFX codec order. RFX Progressive keeps full chroma for text; H.264 is 4:2:0.
+# In xrdp 0.10.6.1, rfx mode serves RFX to all GFX clients; h264 mode uses H.264
+# when supported and falls back to RFX for GFX clients that disable AVC.
+python3 -I - "${RDP_CODEC:-rfx}" "$codec_order" <<'PYTHON' || fail 'failed to configure /etc/xrdp/gfx.toml'
+import os, re, stat, sys
+from pathlib import Path
+
+mode, codec_order = sys.argv[1], sys.argv[2]
+path = Path('/etc/xrdp/gfx.toml')
+updates = {('codec', 'order'): codec_order}
+if mode == 'h264':
+    updates.update({
+        ('x264.default', 'preset'): '"veryfast"',
+        ('x264.default', 'profile'): '"high"',
+        ('x264.wan', 'vbv_max_bitrate'): '30000',
+        ('x264.wan', 'vbv_buffer_size'): '3000',
+    })
+
+section = None
+seen = set()
+output = []
+for line in path.read_text().splitlines(keepends=True):
+    stripped = line.strip()
+    header = re.fullmatch(r'\[([^\]]+)\]', stripped)
+    if header:
+        section = header.group(1).strip()
+        output.append(line)
+        continue
+    match = re.match(r'^(\s*)([A-Za-z0-9_]+)(\s*=\s*.*)$', line)
+    if match and not stripped.startswith('#') and (section, match.group(2)) in updates:
+        key = match.group(2)
+        seen.add((section, key))
+        output.append(f'{match.group(1)}{key} = {updates[(section, key)]}\n')
+    else:
+        output.append(line)
+
+if seen != set(updates):
+    missing = sorted(set(updates) - seen)
+    raise SystemExit(f'missing gfx.toml keys: {missing}')
+
+tmp = path.with_name(path.name + '.tmp')
+tmp.write_text(''.join(output))
+os.chmod(tmp, stat.S_IMODE(path.stat().st_mode))
+os.replace(tmp, path)
+PYTHON
+grep -qxF "order = ${codec_order}" /etc/xrdp/gfx.toml || fail 'failed to set GFX codec order'
+echo "browser-desktop: GFX codec order ${codec_label}"
 case "$CDP_BIND_ADDRESS" in
     127.*) ;;
     *) warn "CDP listens on $CDP_BIND_ADDRESS:$CDP_PORT without authentication; publish it only to a host loopback address" ;;

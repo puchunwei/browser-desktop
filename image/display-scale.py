@@ -170,7 +170,11 @@ def settings(scale):
     dpi = round(96 * 1024 * scale / 100)
     return (f'Xft/DPI {dpi}\nGdk/WindowScalingFactor {factor}\n'
             f'Gdk/UnscaledDPI {round(dpi / factor)}\n'
-            f'Gtk/CursorThemeSize {round(24 * scale / 100)}\n')
+            f'Gtk/CursorThemeSize {round(24 * scale / 100)}\n'
+            'Xft/Antialias 1\n'
+            'Xft/Hinting 1\n'
+            'Xft/HintStyle "hintslight"\n'
+            'Xft/RGBA "none"\n')
 
 
 def selection_ready():
