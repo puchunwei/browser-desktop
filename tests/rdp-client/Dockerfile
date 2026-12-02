@@ -16,3 +16,4 @@ COPY pinyin-input.py /pinyin-input.py
 COPY large-display.py /large-display.py
 COPY display-scale.py /display-scale.py
 COPY text-quality.py /text-quality.py
+COPY client-fps-probe.py /client-fps-probe.py
