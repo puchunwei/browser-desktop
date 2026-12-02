@@ -16,11 +16,16 @@ screen = display.Display()
 root = screen.screen().root
 host, port = sys.argv[1:3] if len(sys.argv) > 2 else ('127.0.0.1', '13390')
 codec = sys.argv[3] if len(sys.argv) > 3 else 'basic'
-assert codec in ('basic', 'avc420')
+assert codec in ('basic', 'avc420', 'rfx')
 args = [f'/v:{host}:{port}', '/u:' + os.environ.get('RDP_USER', 'browser'), '/p:' + Path('/pw').read_text().strip(),
         '/cert:ignore', '/size:1280x720', '/dynamic-resolution',
         '-decorations', '/log-level:INFO']
-args += ['/network:modem', '-gfx', '-rfx'] if codec == 'basic' else ['/network:lan', '/gfx:AVC420']
+if codec == 'basic':
+    args += ['/network:modem', '-gfx', '-rfx']
+elif codec == 'avc420':
+    args += ['/network:lan', '/gfx:AVC420']
+else:
+    args += ['/network:lan', '/gfx:RFX']
 client = None
 results = []
 colors = [(235, 52, 67), (40, 190, 90), (35, 95, 220), (235, 185, 35)]

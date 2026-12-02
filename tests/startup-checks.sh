@@ -58,6 +58,7 @@ expect_refusal root-user 'DESKTOP_USER must match' "${base[@]}" -e DESKTOP_USER=
 expect_refusal system-user 'is a reserved system account' "${base[@]}" -e DESKTOP_USER=xrdp
 expect_refusal missing-secret 'missing RDP password file /run/secrets/rdp' "${base[@]}" -e RDP_PASSWORD_FILE=/run/secrets/rdp
 expect_refusal bad-tz 'unknown TZ' "${base[@]}" -e TZ=Mars/Base
+expect_refusal bad-codec 'RDP_CODEC must be rfx or h264' "${base[@]}" -e RDP_CODEC=bogus
 expect_refusal short-password 'RDP password must be at least 20 characters' "${base[@]}" -e RDP_PASSWORD=too-short
 expect_refusal both-passwords 'set either RDP_PASSWORD or RDP_PASSWORD_FILE' "${base[@]}" \
     -e RDP_PASSWORD=configured-password-0123456789 -e RDP_PASSWORD_FILE=/run/secrets/rdp
@@ -81,6 +82,8 @@ password="$(in_c alice cat /data/rdp/password)"
 logs="$("${docker[@]}" logs "$prefix-alice" 2>&1)"
 if grep -qF -- "$password" <<<"$logs"; then fail 'password appeared in logs'; fi
 grep -q 'RDP TLS certificate SHA256 ' <<<"$logs" || fail 'certificate fingerprint not logged'
+grep -qF 'browser-desktop: GFX codec order RFX, H.264' <<<"$logs" || fail 'default GFX codec order not logged'
+in_c alice grep -qxF 'order = [ "RFX", "H.264" ]' /etc/xrdp/gfx.toml || fail 'default GFX codec order is not RFX first'
 grep -q 'Chrome sandbox unavailable' <<<"$logs" || fail 'missing sandbox fallback warning'
 in_c alice pgrep -u alice -x chrome >/dev/null || fail 'Chrome is not running as alice'
 in_c alice pgrep -a -u alice -x chrome | grep -q -- '--no-sandbox' || fail 'fallback did not add --no-sandbox'
@@ -103,7 +106,26 @@ in_c alice curl -fsS http://127.0.0.1:9222/json/version >/dev/null || fail 'CDP 
 wait_healthy alice
 [[ "$(in_c alice cat /data/rdp/password)" == "$password" ]] || fail 'password changed across restart'
 [[ "$(in_c alice id -nu 1000)" == alice ]] || fail 'account changed across restart'
+in_c alice grep -qxF 'order = [ "RFX", "H.264" ]' /etc/xrdp/gfx.toml || fail 'default GFX codec order changed across restart'
 echo 'OK: first start, restart, generated secrets and image contents'
+
+# RDP_CODEC=h264 selects H.264 first and tunes x264 quality settings idempotently.
+"${docker[@]}" run -d --name "$prefix-h264" "${base[@]}" --stop-timeout 30 \
+    -e RDP_CODEC=h264 "$image" >/dev/null
+wait_healthy h264
+logs="$("${docker[@]}" logs "$prefix-h264" 2>&1)"
+grep -qF 'browser-desktop: GFX codec order H.264, RFX' <<<"$logs" || fail 'h264 GFX codec order not logged'
+in_c h264 grep -qxF 'order = [ "H.264", "RFX" ]' /etc/xrdp/gfx.toml || fail 'h264 GFX codec order was not applied'
+in_c h264 grep -qxF 'preset = "veryfast"' /etc/xrdp/gfx.toml || fail 'h264 x264 preset was not set to veryfast'
+in_c h264 grep -qxF 'profile = "high"' /etc/xrdp/gfx.toml || fail 'h264 x264 profile was not set to high'
+in_c h264 grep -qxF 'vbv_max_bitrate = 30000' /etc/xrdp/gfx.toml || fail 'h264 x264 wan vbv_max_bitrate was not set to 30000'
+in_c h264 grep -qxF 'vbv_buffer_size = 3000' /etc/xrdp/gfx.toml || fail 'h264 x264 wan vbv_buffer_size was not set to 3000'
+"${docker[@]}" restart -t 30 "$prefix-h264" >/dev/null
+wait_healthy h264
+in_c h264 grep -qxF 'order = [ "H.264", "RFX" ]' /etc/xrdp/gfx.toml || fail 'h264 GFX codec order changed across restart'
+in_c h264 grep -qxF 'preset = "veryfast"' /etc/xrdp/gfx.toml || fail 'h264 x264 preset changed across restart'
+in_c h264 grep -qxF 'profile = "high"' /etc/xrdp/gfx.toml || fail 'h264 x264 profile changed across restart'
+echo 'OK: RDP_CODEC=h264 configures gfx.toml idempotently'
 
 # A configured password replaces the stored one on every start and never reaches logs or children.
 configured='configured-password-0123456789'
