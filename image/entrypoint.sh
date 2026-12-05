@@ -120,6 +120,11 @@ if [[ "${1:-}" == "display-scale" ]]; then
     drop_privs_exec /usr/local/bin/display-scale.py serve
 fi
 
+if [[ "${1:-}" == "memory-guard" ]]; then
+    export CDP_INTERNAL_PORT="$(cdp_internal_port)"
+    drop_privs_exec /usr/local/bin/memory-guard.py serve
+fi
+
 if [[ "${1:-}" == "sesman" ]]; then
     /usr/sbin/xrdp-sesman --nodaemon &
     sesman_pid=$!
@@ -215,6 +220,12 @@ if [[ "${1:-}" == "browser" ]]; then
     clean_stale_chrome_locks
     internal_cdp_port="$(cdp_internal_port)"
     extra_args=("--remote-debugging-port=${internal_cdp_port}")
+    if [[ "${BROWSER_DISK_CACHE_SIZE_MB:-512}" -gt 0 ]]; then
+        extra_args+=("--disk-cache-size=$((BROWSER_DISK_CACHE_SIZE_MB * 1048576))")
+    fi
+    if [[ "${BROWSER_MAX_OLD_SPACE_SIZE_MB:-2048}" -gt 0 ]]; then
+        extra_args+=("--js-flags=--max-old-space-size=${BROWSER_MAX_OLD_SPACE_SIZE_MB}")
+    fi
     if [[ -n "${BROWSER_PROXY_SERVER:-}" ]]; then
         extra_args+=("--proxy-server=${BROWSER_PROXY_SERVER}")
         [[ -n "${BROWSER_PROXY_BYPASS:-}" ]] && extra_args+=("--proxy-bypass-list=${BROWSER_PROXY_BYPASS}")
@@ -267,6 +278,18 @@ case "${RDP_CODEC:-rfx}" in
     rfx)  codec_order='[ "RFX", "H.264" ]'; codec_label='RFX, H.264' ;;
     h264) codec_order='[ "H.264", "RFX" ]'; codec_label='H.264, RFX' ;;
     *)    fail 'RDP_CODEC must be rfx or h264' ;;
+esac
+case "${BROWSER_MEMORY_SAVER:-balanced}" in
+    moderate|balanced|max|off) ;;
+    *) fail 'BROWSER_MEMORY_SAVER must be moderate, balanced, max, or off' ;;
+esac
+[[ "${BROWSER_DISK_CACHE_SIZE_MB:-512}" =~ ^[0-9]+$ ]] \
+    || fail 'BROWSER_DISK_CACHE_SIZE_MB must be a non-negative integer'
+[[ "${BROWSER_MAX_OLD_SPACE_SIZE_MB:-2048}" =~ ^[0-9]+$ ]] \
+    || fail 'BROWSER_MAX_OLD_SPACE_SIZE_MB must be a non-negative integer'
+case "${BROWSER_MEMORY_GUARD:-auto}" in
+    auto|off) ;;
+    *) fail 'BROWSER_MEMORY_GUARD must be auto or off' ;;
 esac
 [[ "$TZ" =~ ^[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*$ && -f "/usr/share/zoneinfo/$TZ" ]] || fail "unknown TZ $TZ"
 [[ "$(stat -f -c %T /run/xrdp 2>/dev/null || true)" == tmpfs ]] \
@@ -430,6 +453,30 @@ else
     export BROWSER_SANDBOX_FLAGS=--no-sandbox
     warn 'Chrome sandbox unavailable because user namespaces are blocked; run with --security-opt seccomp=chrome-seccomp.json (see README)'
 fi
+
+mkdir -p /etc/opt/chrome/policies/recommended
+python3 -I - "${BROWSER_MEMORY_SAVER:-balanced}" <<'PYTHON'
+import json, os, sys
+from pathlib import Path
+
+mode = sys.argv[1]
+policy_file = Path('/etc/opt/chrome/policies/recommended/memory.json')
+if mode == 'off':
+    policy_file.unlink(missing_ok=True)
+else:
+    levels = {'moderate': 0, 'balanced': 1, 'max': 2}
+    payload = {
+        'HighEfficiencyModeEnabled': True,
+        'MemorySaverModeSavings': levels[mode],
+        'BackgroundModeEnabled': False,
+    }
+    tmp = policy_file.with_name(policy_file.name + '.tmp')
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644)
+    with os.fdopen(fd, 'w', encoding='utf-8') as f:
+        json.dump(payload, f, indent=2)
+        f.write('\n')
+    os.replace(tmp, policy_file)
+PYTHON
 
 # Containers have different hostnames on recreation; stale Chrome locks are invalid.
 clean_stale_chrome_locks

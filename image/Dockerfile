@@ -123,12 +123,17 @@ ENV DESKTOP_USER=browser \
     LANGUAGE=zh_CN \
     LANG=C.UTF-8 LC_CTYPE=C.UTF-8 GTK_IM_MODULE=xim XMODIFIERS=@im=ibus \
     CURSOR_STYLE=arrow \
-    SESSION_GEOMETRY=1366x768
+    SESSION_GEOMETRY=1366x768 \
+    BROWSER_MEMORY_SAVER=balanced \
+    BROWSER_DISK_CACHE_SIZE_MB=512 \
+    BROWSER_MAX_OLD_SPACE_SIZE_MB=2048 \
+    BROWSER_MEMORY_GUARD=auto
 EXPOSE 3389
 COPY image/entrypoint.sh /entrypoint.sh
 COPY image/startwm.sh /etc/xrdp/startwm.sh
 COPY image/ibus-session.sh /usr/local/bin/ibus-session.sh
 COPY image/display-scale.py /usr/local/bin/display-scale.py
+COPY image/memory-guard.py /usr/local/bin/memory-guard.py
 COPY image/configure-openbox.py image/configure-cursors.py /usr/local/libexec/
 COPY image/supervisord.conf /etc/supervisor/browser.conf
 COPY image/browser-desktop.gschema.override /usr/share/glib-2.0/schemas/90_browser-desktop.gschema.override
@@ -137,7 +142,7 @@ COPY image/fontconfig/90-browser-desktop.conf /etc/fonts/conf.d/90-browser-deskt
 COPY seccomp/chrome.json /usr/share/browser-desktop/chrome-seccomp.json
 COPY LICENSE NOTICE /usr/share/doc/browser-desktop/
 COPY image/patches/ /usr/share/doc/browser-desktop/patches/
-RUN chmod 755 /entrypoint.sh /etc/xrdp/startwm.sh /usr/local/bin/ibus-session.sh /usr/local/bin/display-scale.py \
+RUN chmod 755 /entrypoint.sh /etc/xrdp/startwm.sh /usr/local/bin/ibus-session.sh /usr/local/bin/display-scale.py /usr/local/bin/memory-guard.py \
     && python3 -I /usr/local/libexec/configure-openbox.py \
     && python3 -I /usr/local/libexec/configure-cursors.py \
     && /usr/lib/x86_64-linux-gnu/glib-2.0/glib-compile-schemas /usr/share/glib-2.0/schemas \
