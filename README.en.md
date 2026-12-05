@@ -38,7 +38,12 @@ a random password is generated on first start; read it with `docker exec browser
 Without cloning, download `compose.yaml` and `seccomp/chrome.json`, keeping that relative path.
 
 Keep `shm_size`, the `/run/xrdp` tmpfs and the 30-second stop grace period; the container refuses
-to start without the first two, and a shorter stop can lose cookies. The seccomp option enables
+to start without the first two, and a shorter stop can lose cookies. `compose.yaml` also sets
+`pids_limit: 4096` and log rotation, and enables Chrome Memory Saver (`BROWSER_MEMORY_SAVER=balanced`),
+per-renderer V8 heap/disk cache bounds (`BROWSER_MAX_OLD_SPACE_SIZE_MB=2048`, `BROWSER_DISK_CACHE_SIZE_MB=512`),
+and `BROWSER_MEMORY_GUARD=auto` (which watches container cgroup memory limits, sends native CDP pressure
+notifications, and recycles bloated SwiftShader GPU processes without closing tabs). `DISPLAY_SCALE_DISCONNECT_GRACE_SEC`
+(default `20`) avoids flashing back to 100% scale on brief client drops. The seccomp option enables
 Chrome's own sandbox; without it Chrome runs with `--no-sandbox` and the log warns.
 
 Chinese input: phone keyboards send RDP Unicode text directly. Physical keyboards (Jump Desktop,

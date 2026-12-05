@@ -46,7 +46,7 @@ for mode in success export-failure identity-mismatch prior-failure; do
     fi
     ! "${docker[@]}" inspect "$id" >/dev/null 2>&1
     if [[ $mode == export-failure ]]; then
-        rg -q 'FAIL: could not preserve disposable Xorg logs' "$directory/cleanup.log"
+        grep -qF 'FAIL: could not preserve disposable Xorg logs' "$directory/cleanup.log"
     else
         [[ $(cat "$directory/xorg-logs/xorg.log") == synthetic-xorg-log ]]
     fi

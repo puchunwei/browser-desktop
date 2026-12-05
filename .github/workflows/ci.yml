@@ -16,6 +16,8 @@ jobs:
         run: |
           python3 -I tests/test-reconnects.py
           python3 -I tests/test-display-scale.py
+          python3 -I tests/test-memory-guard.py
+          bash tests/test-entrypoint-security.sh
           bash tests/privacy-scan.test.sh
       - name: install.sh
         run: bash tests/install-sh.test.sh
@@ -38,6 +40,8 @@ jobs:
         run: docker build -f image/Dockerfile --build-arg DEBIAN_IMAGE="$DEBIAN_IMAGE" --build-arg IMAGE_REVISION="$GITHUB_SHA" -t browser-desktop:ci .
       - name: Image privacy scan
         run: bash tests/privacy-scan.sh image browser-desktop:ci
+      - name: Disposable cleanup harness
+        run: bash tests/test-disposable-cleanup.sh browser-desktop:ci "$RUNNER_TEMP/cleanup"
       - name: Startup checks
         run: REQUIRE_SANDBOX=0 bash tests/startup-checks.sh browser-desktop:ci
       - name: Negotiated desktop density and persistent Chrome

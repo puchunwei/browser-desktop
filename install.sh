@@ -14,21 +14,30 @@ if [[ -z "$password" ]]; then
         || openssl rand -base64 18 2>/dev/null \
         || { echo "need python3 or openssl to generate a password; set RDP_PASSWORD instead" >&2; exit 1; })"
 fi
-(( ${#password} >= 20 )) && [[ "$password" != *:* ]] || { echo "RDP_PASSWORD must be at least 20 characters without \":\"" >&2; exit 1; }
+(( ${#password} >= 20 )) && [[ "$password" != *:* && "$password" != *$'\n'* && "$password" != *$'\r'* ]] \
+    || { echo 'RDP_PASSWORD must be at least 20 characters without ":" or newlines' >&2; exit 1; }
 command -v docker >/dev/null || { echo "install Docker and the Compose plugin first: https://docs.docker.com/engine/install/" >&2; exit 1; }
 docker compose version >/dev/null 2>&1 || { echo "install the Docker Compose plugin first: https://docs.docker.com/compose/install/" >&2; exit 1; }
+command -v python3 >/dev/null || { echo "need python3 to write compose.yaml" >&2; exit 1; }
 
 raw="https://raw.githubusercontent.com/puchunwei/browser-desktop/main"
 mkdir -p "$dir/seccomp"
-curl -fsSL "$raw/compose.yaml" -o "$dir/compose.yaml"
+( umask 077; curl -fsSL "$raw/compose.yaml" -o "$dir/compose.yaml" )
 curl -fsSL "$raw/seccomp/chrome.json" -o "$dir/seccomp/chrome.json"
-python3 - "$dir/compose.yaml" "$user" "$password" <<'PY'
-import sys
-path, user, password = sys.argv[1:4]
+_BD_USER="$user" _BD_PASS="$password" python3 - "$dir/compose.yaml" <<'PY'
+import json, os, sys
+path = sys.argv[1]
+user = os.environ['_BD_USER']
+password = os.environ['_BD_PASS']
 text = open(path, encoding='utf-8').read()
-text = text.replace('DESKTOP_USER: "browser"', f'DESKTOP_USER: "{user}"', 1)
-text = text.replace('RDP_PASSWORD: ""', f'RDP_PASSWORD: "{password}"', 1)
-open(path, 'w', encoding='utf-8').write(text)
+assert 'DESKTOP_USER: "browser"' in text and 'RDP_PASSWORD: ""' in text, 'unexpected compose.yaml template'
+text = text.replace('DESKTOP_USER: "browser"', f'DESKTOP_USER: {json.dumps(user)}', 1)
+text = text.replace('RDP_PASSWORD: ""', f'RDP_PASSWORD: {json.dumps(password)}', 1)
+tmp = path + '.tmp'
+fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+with os.fdopen(fd, 'w', encoding='utf-8') as f:
+    f.write(text)
+os.replace(tmp, path)
 PY
 ( cd "$dir" && docker compose up -d )
 

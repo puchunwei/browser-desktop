@@ -52,7 +52,8 @@ curl -fsSLO https://raw.githubusercontent.com/puchunwei/browser-desktop/main/com
 curl -fsSL https://raw.githubusercontent.com/puchunwei/browser-desktop/main/seccomp/chrome.json -o seccomp/chrome.json
 ```
 
-`compose.yaml` 里标明必需的 `shm_size`、`tmpfs` 不要删除，缺少时容器拒绝启动；
+  `compose.yaml` 里标明必需的 `shm_size`、`tmpfs` 不要删除，缺少时容器拒绝启动；
+`pids_limit: 4096` 与 `logging` 轮转用于防止线程与日志无限膨胀（如需限制总内存，可取消注释 `mem_limit` / `memswap_limit`）；
 `security_opt` 让 Chrome 启用自身沙箱，缺少时以 `--no-sandbox` 运行并在日志中警告；
 `stop_grace_period: 30s` 让 Chrome 停止前写盘，Docker 默认 10 秒可能丢失 Cookie。
 
@@ -84,7 +85,12 @@ docker run -d --name browser-desktop \
 | `BROWSER_PROXY_SERVER` / `BROWSER_PROXY_BYPASS` | 空 | Chrome 启动代理与直连列表 |
 | `TZ` / `LANGUAGE` | `Asia/Shanghai` / `zh_CN` | 时区与 Chrome 界面语言 |
 | `SESSION_GEOMETRY` | `1366x768` | 尚无客户端时的初始桌面尺寸 |
+| `DISPLAY_SCALE_DISCONNECT_GRACE_SEC` | `20` | 断开重连宽限秒数；超过后未重连则重置桌面比例至 `100%` |
 | `CURSOR_STYLE` | `arrow` | `arrow`：链接处保持清晰箭头；`native`：恢复手形 |
+| `BROWSER_MEMORY_SAVER` | `balanced` | Chrome 推荐内存节省模式：`moderate`、`balanced`（默认）、`max` 或 `off`（仍可在 `chrome://settings/performance` 调整） |
+| `BROWSER_DISK_CACHE_SIZE_MB` | `512` | Chrome 磁盘缓存上限（MiB），`0` 表示不限制 |
+| `BROWSER_MAX_OLD_SPACE_SIZE_MB` | `2048` | 单渲染进程 V8 堆上限（MiB），`0` 表示不限制 |
+| `BROWSER_MEMORY_GUARD` | `auto` | `auto`：当容器设置了 cgroup 内存上限时自动启用意图保护（发送原生 CDP 内存压力通知，极端情况下平滑重建膨胀的 SwiftShader GPU 进程，不关闭标签页）；`off`：关闭 |
 | `BROWSER_PROFILE_DIR` / `BROWSER_DOWNLOADS_DIR` / `RDP_STATE_DIR` | `/data/profile` / `/data/downloads` / `/data/rdp` | 数据位置，默认都在 `/data` 卷 |
 
 - 自己的 TLS 证书：把 `cert.pem` 与 `key.pem` 放到数据卷的 `rdp/tls/` 后重启。

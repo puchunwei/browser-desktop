@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- 分层内存治理与资源保护：
+  - 启动时写入 Chrome 推荐策略启用 Memory Saver（`BROWSER_MEMORY_SAVER`，默认 `balanced`，可通过 `chrome://settings/performance` 覆盖）。
+  - 增加磁盘缓存上限（`BROWSER_DISK_CACHE_SIZE_MB`，默认 `512`）与单渲染进程 V8 堆上限（`BROWSER_MAX_OLD_SPACE_SIZE_MB`，默认 `2048`）。
+  - 新增非特权 `memory-guard.py` 守护（`BROWSER_MEMORY_GUARD=auto`），读取 cgroup v1/v2 非可回收内存占比并依次发送 Chrome 原生 CDP 内存压力通知及在紧急水位平滑重建膨胀的 SwiftShader GPU 进程（不关闭任何标签页）。
+  - `compose.yaml` 默认增加 `pids_limit: 4096` 与 `json-file` 日志轮转。
+- 安全与生命周期加固：
+  - `load_display()` 改用严格键值校验解析 `/run/browser-desktop/session`，消除 shell `source` 提权路径。
+  - 优雅停机期间 `sesman` 与 `session` 等待 Chrome 完成 CDP `Browser.close` 写盘后再退出；Chrome 启动前清理陈旧 `Singleton*` 锁文件，`Default/Preferences` 降权原子写入。
+  - 通过 `setpriv` 对 `browser`、`cdp`、`display-scale` 进程直接降权；回环模式下 Chrome 直绑 `CDP_PORT`（不再额外监听 `9223`），非回环 `socat` 以桌面用户身份运行并限制 `max-children=64`。
+  - 健康检查改为查询 `/proc/net/tcp{,6}` `LISTEN` 状态并校验 `xrdp`/`xrdp-sesman`/`ibus-daemon`/`xrdp-chansrv` 与 `display-scale`，消除每 30s 裸连导致的 `xrdp.log` 报错刷屏；为 Chrome 提供独立会话 D-Bus 消除 stderr 刷屏。
+- 输入法与桌面比例：
+  - 新增 `unicode-ready-and-threading.patch`：在 `chansrv` 频道线程启动时预初始化 IBus（消除首次连接首轮中文输入竞态），将 IBus 引擎切换与提交派发回 GLib 主循环线程，并将失焦等待收敛为有限探测与冷却。
+  - 在 `ibus-session.sh` 内轻量守护 `ibus-daemon`；将 `tests/unicode-routing.py` 纳入 `Dockerfile` 构建门禁。
+  - `display-scale.py` 在 `/run/browser-desktop/session` 变化或 X11 连续不可达时自动重启重绑，健康期间缓存 X11 探测（5s），并新增断线缩放宽限期（`DISPLAY_SCALE_DISCONNECT_GRACE_SEC=20`）。
+- 安装脚本与 CI：
+  - `install.sh` 拒绝含换行符的密码、通过环境变量而非命令行参数传递凭据、使用 JSON 转义写入并以 `0600` 权限保存 `compose.yaml`。
+  - CI/Release 工作流补齐内存守护、入口安全、`install.sh` 与可抛弃清理夹具测试。
+
+## 157.0.8103.38-20261202
+
 - 新增环境变量 `RDP_CODEC`（默认 `rfx`，可选 `h264`）：默认将 `/etc/xrdp/gfx.toml`
   编码顺序设为 `[ "RFX", "H.264" ]`（所有 GFX 客户端均走 RFX Progressive 4:4:4，不会自动切到 H.264）；
   `RDP_CODEC=h264` 时设为 H.264 优先并将 `[x264.default]` 调为 `veryfast`/`high`、

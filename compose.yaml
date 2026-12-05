@@ -25,12 +25,23 @@ services:
       LANGUAGE: "zh_CN"             # Chrome UI language
       # RDP_CODEC: "rfx"            # "rfx" (default, sharper text) or "h264" (lower bandwidth)
       # CDP_BIND_ADDRESS: "0.0.0.0"
+      # BROWSER_MEMORY_SAVER: "balanced"   # "moderate", "balanced" (default), "max", or "off"
+      # BROWSER_MEMORY_GUARD: "auto"       # "auto" (default when container has a memory limit) or "off"
     volumes:
       - browser-desktop-data:/data  # profile, downloads, RDP password and TLS identity
     # Required: the container refuses to start without these two.
     shm_size: "2gb"
     tmpfs:
       - /run/xrdp:rw,nosuid,nodev,size=16m,mode=0755
+    pids_limit: 4096
+    # Optional: cap container memory on hosts without swap; memory-guard reads this cgroup limit.
+    # mem_limit: "8g"
+    # memswap_limit: "8g"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     # Lets Chrome enable its own sandbox (see seccomp/README.md); without it Chrome runs
     # with --no-sandbox and the log warns.
     security_opt:
