@@ -2,6 +2,7 @@
 set -euo pipefail
 
 session_file=/run/browser-desktop/session
+browser_pid_file=/run/browser-desktop/browser.pid
 browser_executable=/usr/bin/google-chrome-stable
 # publish-session runs inside the xrdp session, which does not inherit the container
 # environment; every value used there must have a default or come from the session.
@@ -15,6 +16,88 @@ warn() { echo "browser-desktop: WARNING: $*" >&2; }
 # Wildcard listeners are probed through loopback.
 probe_host() { if [[ "$1" == 0.0.0.0 ]]; then echo 127.0.0.1; else echo "$1"; fi; }
 
+cdp_internal_port() {
+    local bind="${CDP_BIND_ADDRESS:-127.0.0.1}" port="${CDP_PORT:-9222}"
+    if [[ "$bind" == "127.0.0.1" ]]; then
+        echo "$port"
+    elif [[ "$port" == "9223" ]]; then
+        echo 9224
+    else
+        echo 9223
+    fi
+}
+
+drop_privs_exec() {
+    local uid gid home
+    uid="$(id -u "$DESKTOP_USER")"
+    gid="$(id -g "$DESKTOP_USER")"
+    home="$(getent passwd "$DESKTOP_USER" | cut -d: -f6)"
+    exec /usr/bin/setpriv --reuid="$uid" --regid="$gid" --init-groups \
+        /usr/bin/env "HOME=${home}" "USER=${DESKTOP_USER}" "LOGNAME=${DESKTOP_USER}" "$@"
+}
+
+clean_stale_chrome_locks() {
+    if ! pgrep -u "$DESKTOP_USER" -x chrome >/dev/null 2>&1; then
+        rm -f "$BROWSER_PROFILE_DIR/SingletonLock" "$BROWSER_PROFILE_DIR/SingletonCookie" "$BROWSER_PROFILE_DIR/SingletonSocket"
+    fi
+}
+
+wait_for_browser_exit() {
+    local max_tenths=$(( ${1:-18} * 10 )) i bpid comm
+    for ((i = 0; i < max_tenths; i++)); do
+        [[ -f "$browser_pid_file" && ! -L "$browser_pid_file" ]] || return 0
+        bpid="$(tr -cd '0-9' < "$browser_pid_file" 2>/dev/null || true)"
+        [[ -n "$bpid" ]] || return 0
+        comm="$(cat "/proc/$bpid/comm" 2>/dev/null || true)"
+        [[ "$comm" == chrome ]] || return 0
+        sleep 0.1
+    done
+}
+
+parse_session_file() {
+    local file=$1 expected_user=${2:-$DESKTOP_USER}
+    [[ -f "$file" && ! -L "$file" ]] || return 1
+    local line disp="" xauth="" xauth_user
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        [[ -n "$line" ]] || continue
+        case "$line" in
+            DISPLAY=*)
+                [[ -z "$disp" ]] || return 1
+                disp="${line#DISPLAY=}"
+                ;;
+            XAUTHORITY=*)
+                [[ -z "$xauth" ]] || return 1
+                xauth="${line#XAUTHORITY=}"
+                ;;
+            *)
+                return 1
+                ;;
+        esac
+    done < "$file"
+    [[ "$disp" =~ ^:[0-9]+(\.[0-9]+)?$ ]] || return 1
+    if [[ -n "$xauth" ]]; then
+        [[ ! "$xauth" =~ [[:space:][:cntrl:]] ]] || return 1
+        case "$xauth" in
+            */../*|*/..|../*|..) return 1 ;;
+        esac
+        [[ "$xauth" =~ ^(/home/[a-z_][a-z0-9_-]{0,30}/|/run/browser-desktop/) ]] || return 1
+        if [[ "$xauth" == /home/* ]]; then
+            xauth_user="${xauth#/home/}"
+            xauth_user="${xauth_user%%/*}"
+            [[ "$xauth_user" == "$expected_user" ]] || return 1
+        fi
+        [[ ! -L "$xauth" ]] || return 1
+    fi
+    export DISPLAY="$disp" XAUTHORITY="$xauth"
+}
+
+# Succeeds when the session's screen accepts X clients; exports its DISPLAY/XAUTHORITY.
+load_display() {
+    parse_session_file "$session_file" "$DESKTOP_USER" || return 1
+    xdpyinfo >/dev/null 2>&1
+}
+
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
 # Openbox invokes this only after both IBus and the window manager are ready.
 # Publishing earlier lets Chrome miss its startup maximize request.
 if [[ "${1:-}" == "publish-session" ]]; then
@@ -25,14 +108,6 @@ if [[ "${1:-}" == "publish-session" ]]; then
     exit 0
 fi
 
-# Succeeds when the session's screen accepts X clients; exports its DISPLAY/XAUTHORITY.
-load_display() {
-    [[ -f "$session_file" ]] || return 1
-    # shellcheck disable=SC1090
-    set -a; . "$session_file"; set +a
-    xdpyinfo >/dev/null 2>&1
-}
-
 # The browser waits for the xrdp session, which may be recreated at any time.
 if [[ "${1:-}" == "wait-display" ]]; then
     shift
@@ -42,20 +117,80 @@ fi
 
 # The density controller owns xsettingsd as the desktop user, never as root.
 if [[ "${1:-}" == "display-scale" ]]; then
-    exec /usr/sbin/runuser -u "$DESKTOP_USER" -- /usr/local/bin/display-scale.py serve
+    drop_privs_exec /usr/local/bin/display-scale.py serve
+fi
+
+if [[ "${1:-}" == "sesman" ]]; then
+    /usr/sbin/xrdp-sesman --nodaemon &
+    sesman_pid=$!
+    stop_sesman() {
+        trap '' TERM INT
+        wait_for_browser_exit 18
+        kill -TERM "$sesman_pid" 2>/dev/null || true
+        wait "$sesman_pid" || true
+        exit 0
+    }
+    trap stop_sesman TERM INT
+    wait "$sesman_pid"
+    exit $?
 fi
 
 # One persistent session for the configured desktop user.
 if [[ "${1:-}" == "session" ]]; then
-    while true; do
+    stop_session=0
+    session_sleep_pid=""
+    on_session_stop() {
+        stop_session=1
+        [[ -z "$session_sleep_pid" ]] || kill "$session_sleep_pid" 2>/dev/null || true
+    }
+    trap on_session_stop TERM INT
+    while [[ "$stop_session" == 0 ]]; do
         if ! load_display; then
             rm -f "$session_file"
             xrdp-sesrun -t Xorg -g "$SESSION_GEOMETRY" -F 3 "$DESKTOP_USER" 3<"$RDP_PASSWORD_FILE" \
                 || echo "xrdp-sesrun failed, retrying" >&2
-            for ((i=0; i<40; i++)); do load_display && break; sleep 0.5; done
+            for ((i=0; i<40 && stop_session == 0; i++)); do
+                load_display && break
+                sleep 0.5 &
+                session_sleep_pid=$!
+                wait "$session_sleep_pid" 2>/dev/null || true
+                session_sleep_pid=""
+            done
         fi
-        sleep 5
+        [[ "$stop_session" == 0 ]] || break
+        sleep 5 &
+        session_sleep_pid=$!
+        wait "$session_sleep_pid" 2>/dev/null || true
+        session_sleep_pid=""
     done
+    wait_for_browser_exit 18
+    exit 0
+fi
+
+if [[ "${1:-}" == "cdp" ]]; then
+    if [[ "${CDP_BIND_ADDRESS:-127.0.0.1}" == "127.0.0.1" ]]; then
+        if [[ "$(id -u)" -eq 0 ]]; then
+            drop_privs_exec /entrypoint.sh cdp
+        fi
+        cdp_sleep_pid=""
+        cdp_stop=0
+        on_cdp_stop() {
+            cdp_stop=1
+            [[ -z "$cdp_sleep_pid" ]] || kill "$cdp_sleep_pid" 2>/dev/null || true
+        }
+        trap on_cdp_stop TERM INT
+        while [[ "$cdp_stop" == 0 ]]; do
+            sleep 60 &
+            cdp_sleep_pid=$!
+            wait "$cdp_sleep_pid" 2>/dev/null || true
+            cdp_sleep_pid=""
+        done
+        exit 0
+    fi
+    target_port="$(cdp_internal_port)"
+    drop_privs_exec /usr/bin/socat \
+        "TCP-LISTEN:${CDP_PORT},bind=${CDP_BIND_ADDRESS},fork,reuseaddr,max-children=64" \
+        "TCP:127.0.0.1:${target_port}"
 fi
 
 if [[ "${1:-}" == "health" ]]; then
@@ -69,22 +204,31 @@ fi
 # to close the browser normally before Supervisor stops the session.
 if [[ "${1:-}" == "browser" ]]; then
     shift
+    if [[ "$(id -u)" -eq 0 ]]; then
+        drop_privs_exec /entrypoint.sh browser "$@"
+    fi
+    trap 'exit 0' TERM INT
     # Chrome must see the initial XSettings owner before creating its UI.
-    until /usr/sbin/runuser -u "$DESKTOP_USER" -- /usr/local/bin/display-scale.py status >/dev/null; do
+    until /usr/local/bin/display-scale.py status >/dev/null; do
         sleep 0.5
     done
-    proxy_args=()
+    clean_stale_chrome_locks
+    internal_cdp_port="$(cdp_internal_port)"
+    extra_args=("--remote-debugging-port=${internal_cdp_port}")
     if [[ -n "${BROWSER_PROXY_SERVER:-}" ]]; then
-        proxy_args+=("--proxy-server=${BROWSER_PROXY_SERVER}")
-        [[ -n "${BROWSER_PROXY_BYPASS:-}" ]] && proxy_args+=("--proxy-bypass-list=${BROWSER_PROXY_BYPASS}")
+        extra_args+=("--proxy-server=${BROWSER_PROXY_SERVER}")
+        [[ -n "${BROWSER_PROXY_BYPASS:-}" ]] && extra_args+=("--proxy-bypass-list=${BROWSER_PROXY_BYPASS}")
     fi
-    /usr/sbin/runuser -u "$DESKTOP_USER" -- "$browser_executable" "$@" "${proxy_args[@]}" &
+    "$browser_executable" "$@" "${extra_args[@]}" &
     browser_pid=$!
+    printf '%s\n' "$browser_pid" > "${browser_pid_file}.tmp"
+    mv -f "${browser_pid_file}.tmp" "$browser_pid_file"
     shutdown_browser() {
         trap '' TERM INT
-        timeout 10s python3 -I - <<'PY' || kill -TERM "$browser_pid" 2>/dev/null || true
-import json, urllib.request, websocket
-v = json.load(urllib.request.urlopen('http://127.0.0.1:9223/json/version', timeout=3))
+        _CDP_INTERNAL_PORT="$internal_cdp_port" timeout 10s python3 -I - <<'PY' || kill -TERM "$browser_pid" 2>/dev/null || true
+import json, os, urllib.request, websocket
+port = os.environ['_CDP_INTERNAL_PORT']
+v = json.load(urllib.request.urlopen(f'http://127.0.0.1:{port}/json/version', timeout=3))
 # Chrome rejects CDP websockets that carry an Origin header.
 ws = websocket.create_connection(v['webSocketDebuggerUrl'], timeout=5, suppress_origin=True)
 ws.send(json.dumps({'id': 1, 'method': 'Browser.close'}))
@@ -94,12 +238,15 @@ try:
 except Exception:
     pass
 PY
-        wait "$browser_pid" || true
+        wait "$browser_pid" 2>/dev/null || true
+        rm -f "$browser_pid_file"
         exit 0
     }
     trap shutdown_browser TERM INT
-    wait "$browser_pid"
-    exit $?
+    rc=0
+    wait "$browser_pid" || rc=$?
+    rm -f "$browser_pid_file"
+    exit "$rc"
 fi
 
 # --- container start: one-time setup as root, then supervisord ---
@@ -285,15 +432,7 @@ else
 fi
 
 # Containers have different hostnames on recreation; stale Chrome locks are invalid.
-rm -f "$BROWSER_PROFILE_DIR/SingletonLock" "$BROWSER_PROFILE_DIR/SingletonCookie" "$BROWSER_PROFILE_DIR/SingletonSocket"
-python3 -I - <<'PYTHON'
-import json, os
-from pathlib import Path
-p = Path(os.environ['BROWSER_PROFILE_DIR']) / 'Default/Preferences'
-prefs = json.loads(p.read_text()) if p.exists() else {}
-prefs.setdefault('download', {}).update(default_directory=os.environ['BROWSER_DOWNLOADS_DIR'], prompt_for_download=False)
-p.write_text(json.dumps(prefs))
-PYTHON
+clean_stale_chrome_locks
 chown -R "$DESKTOP_USER:$DESKTOP_USER" "$BROWSER_PROFILE_DIR" "$BROWSER_DOWNLOADS_DIR"
 # Chrome runs as the desktop user. If it cannot reach its profile it silently uses a
 # default one and ignores --remote-debugging-port, so check the path as that user.
@@ -301,4 +440,34 @@ for dir in "$BROWSER_PROFILE_DIR" "$BROWSER_DOWNLOADS_DIR"; do
     /usr/sbin/runuser -u "$DESKTOP_USER" -- test -w "$dir" -a -x "$dir" \
         || fail "$dir must be writable by the desktop user (uid 1000); check the permissions of every parent directory"
 done
+/usr/sbin/runuser -u "$DESKTOP_USER" -- python3 -I - <<'PYTHON'
+import json, os, sys
+from pathlib import Path
+
+p = Path(os.environ['BROWSER_PROFILE_DIR']) / 'Default' / 'Preferences'
+try:
+    if p.exists():
+        if p.is_symlink():
+            raise ValueError('Preferences is a symlink')
+        prefs = json.loads(p.read_text(encoding='utf-8'))
+        if not isinstance(prefs, dict):
+            raise ValueError('Preferences root must be a JSON object')
+    else:
+        prefs = {}
+except (OSError, ValueError, json.JSONDecodeError) as exc:
+    print(f'browser-desktop: WARNING: skipping Preferences update ({exc})', file=sys.stderr, flush=True)
+else:
+    dl = prefs.setdefault('download', {})
+    if not isinstance(dl, dict):
+        dl = {}
+        prefs['download'] = dl
+    dl['default_directory'] = os.environ['BROWSER_DOWNLOADS_DIR']
+    dl.setdefault('prompt_for_download', False)
+    tmp = p.with_name(p.name + '.tmp')
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, 'w', encoding='utf-8') as f:
+        json.dump(prefs, f, separators=(',', ':'))
+    os.replace(tmp, p)
+PYTHON
 exec /usr/bin/supervisord -c /etc/supervisor/browser.conf
+fi
