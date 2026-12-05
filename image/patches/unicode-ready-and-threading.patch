@@ -1,5 +1,6 @@
-Pre-initialize IBus in chansrv at session startup, marshal IBus calls onto the
-GLib main loop, and avoid multi-second chansrv blocking when unfocused.
+Pre-initialize IBus in chansrv at session startup, marshal Unicode commits onto
+the GLib main loop with a disconnect flush barrier, and avoid multi-second
+chansrv blocking when unfocused.
 
 Applied after lazy-unicode-engine.patch on xrdp 0.10.6.1.
 
@@ -19,164 +20,59 @@ Applied after lazy-unicode-engine.patch on xrdp 0.10.6.1.
          num_wobjs = 0;
 --- a/sesman/chansrv/input_ibus.c
 +++ b/sesman/chansrv/input_ibus.c
-@@ -36,58 +36,141 @@
+@@ -36,6 +36,51 @@
  static gchar *focused_context;
  static GMutex engine_mutex;
  static gint factory_ready;
 +static GThread *ibus_loop_thread;
 +static gint64 last_unfocused_fail_us;
- /* This is the engine name enabled before unicode engine enabled */
- static gchar *last_input_name;
- static int id = 0;
- 
-+struct ibus_sync_call
++
++struct ibus_flush_barrier
 +{
-+    GSourceFunc func;
-+    gpointer data;
 +    GMutex mutex;
 +    GCond cond;
 +    gboolean done;
-+    int result;
 +};
 +
 +static gboolean
-+ibus_sync_trampoline(gpointer user_data)
++ibus_flush_cb(gpointer user_data)
 +{
-+    struct ibus_sync_call *call = (struct ibus_sync_call *)user_data;
-+    gboolean rv = call->func(call->data);
++    struct ibus_flush_barrier *barrier = (struct ibus_flush_barrier *)user_data;
 +
-+    g_mutex_lock(&call->mutex);
-+    call->result = rv ? 0 : 1;
-+    call->done = TRUE;
-+    g_cond_signal(&call->cond);
-+    g_mutex_unlock(&call->mutex);
++    g_mutex_lock(&barrier->mutex);
++    barrier->done = TRUE;
++    g_cond_signal(&barrier->cond);
++    g_mutex_unlock(&barrier->mutex);
 +    return G_SOURCE_REMOVE;
 +}
 +
- static int
--xrdp_input_enable(void)
-+ibus_call_on_main_loop(GSourceFunc func, gpointer data)
- {
--    IBusEngineDesc *desc;
--    const gchar *name;
-+    struct ibus_sync_call call;
- 
--    if (last_input_name)
++static void
++ibus_flush_main_loop(void)
++{
++    struct ibus_flush_barrier barrier;
++
 +    if (!g_atomic_int_get(&factory_ready) || g_thread_self() == ibus_loop_thread)
-     {
--        /* already enabled */
--        return 0;
-+        return func(data) ? 0 : 1;
++    {
++        return;
 +    }
 +
-+    call.func = func;
-+    call.data = data;
-+    g_mutex_init(&call.mutex);
-+    g_cond_init(&call.cond);
-+    call.done = FALSE;
-+    call.result = 1;
-+    g_idle_add(ibus_sync_trampoline, &call);
-+    g_mutex_lock(&call.mutex);
-+    while (!call.done)
++    g_mutex_init(&barrier.mutex);
++    g_cond_init(&barrier.cond);
++    barrier.done = FALSE;
++    g_idle_add(ibus_flush_cb, &barrier);
++    g_mutex_lock(&barrier.mutex);
++    while (!barrier.done)
 +    {
-+        g_cond_wait(&call.cond, &call.mutex);
-     }
-+    g_mutex_unlock(&call.mutex);
-+    g_cond_clear(&call.cond);
-+    g_mutex_clear(&call.mutex);
-+    return call.result;
++        g_cond_wait(&barrier.cond, &barrier.mutex);
++    }
++    g_mutex_unlock(&barrier.mutex);
++    g_cond_clear(&barrier.cond);
++    g_mutex_clear(&barrier.mutex);
 +}
-+
-+struct enable_req
-+{
-+    gchar *prev_name;
-+    int status;
-+};
-+
-+static gboolean
-+ibus_enable_cb(gpointer user_data)
-+{
-+    struct enable_req *req = (struct enable_req *)user_data;
-+    IBusEngineDesc *desc;
-+    const gchar *name;
-+
-+    req->status = 1;
-+    req->prev_name = NULL;
- 
-     if (!bus)
-     {
-         LOG(LOG_LEVEL_ERROR, "xrdp_ibus_init: input method switched failed, ibus not connected");
--        return 1;
-+        return FALSE;
-     }
- 
-     desc = ibus_bus_get_global_engine(bus);
-     if (desc == NULL)
-     {
-         LOG(LOG_LEVEL_ERROR, "xrdp_input_enable: no current IBus engine");
--        return 1;
-+        return FALSE;
-     }
-     name = ibus_engine_desc_get_name(desc);
-     if (name == NULL)
-     {
-         g_object_unref(desc);
--        return 1;
-+        return FALSE;
-     }
-     if (!g_ascii_strcasecmp(name, "XrdpIme"))
-     {
-         g_object_unref(desc);
--        return 0;
-+        req->status = 0;
-+        return TRUE;
-     }
- 
--    /* remember user's input method, will switch back when disconnect */
--    last_input_name = g_strdup(name);
-+    req->prev_name = g_strdup(name);
-     g_object_unref(desc);
- 
-     if (!ibus_bus_set_global_engine(bus, "XrdpIme"))
-     {
-         LOG(LOG_LEVEL_ERROR, "xrdp_input_enable: input method enable failed");
--        g_clear_pointer(&last_input_name, g_free);
--        return 1;
-+        g_clear_pointer(&req->prev_name, g_free);
-+        return FALSE;
-     }
- 
--    LOG(LOG_LEVEL_INFO, "xrdp_ibus_init: input method switched sucessfully, old input name: %s", last_input_name);
-+    req->status = 0;
-+    return TRUE;
-+}
-+
-+static int
-+xrdp_input_enable(void)
-+{
-+    struct enable_req req;
-+
-+    if (last_input_name)
-+    {
-+        /* already enabled */
-+        return 0;
-+    }
-+
-+    ibus_call_on_main_loop(ibus_enable_cb, &req);
-+    if (req.status != 0)
-+    {
-+        return 1;
-+    }
-+    if (req.prev_name != NULL)
-+    {
-+        /* remember user's input method, will switch back when disconnect */
-+        last_input_name = req.prev_name;
-+        LOG(LOG_LEVEL_INFO, "xrdp_ibus_init: input method switched sucessfully, old input name: %s", last_input_name);
-+    }
- 
-     return 0;
- }
-@@ -128,10 +211,28 @@
+ /* This is the engine name enabled before unicode engine enabled */
+ static gchar *last_input_name;
+ static int id = 0;
+@@ -128,10 +173,28 @@
      return rv;
  }
  
@@ -205,7 +101,7 @@ Applied after lazy-unicode-engine.patch on xrdp 0.10.6.1.
      unsigned int attempt;
  
      LOG(LOG_LEVEL_DEBUG, "xrdp_input_send_unicode: received Unicode input event");
-@@ -147,36 +248,50 @@
+@@ -147,36 +210,50 @@
          engine = g_object_ref(g_engine);
      }
      g_mutex_unlock(&engine_mutex);
@@ -278,7 +174,7 @@ Applied after lazy-unicode-engine.patch on xrdp 0.10.6.1.
  
      return 0;
  }
-@@ -332,6 +447,7 @@
+@@ -332,6 +409,7 @@
          LOG(LOG_LEVEL_ERROR, "xrdp_input_main_loop: engine registration failed");
          _exit(1);
      }
@@ -286,36 +182,11 @@ Applied after lazy-unicode-engine.patch on xrdp 0.10.6.1.
      g_atomic_int_set(&factory_ready, 1);
  
      ibus_main();
-@@ -345,6 +461,19 @@
-     return rv;
- }
+@@ -351,6 +429,7 @@
+     int rv = 0;
  
-+static gboolean
-+ibus_restore_cb(gpointer user_data)
-+{
-+    const gchar *target = (const gchar *)user_data;
-+
-+    if (!bus || !ibus_bus_set_global_engine(bus, target))
-+    {
-+        LOG(LOG_LEVEL_ERROR, "xrdp_input_unicode_destroy: engine restore failed");
-+        return FALSE;
-+    }
-+    return TRUE;
-+}
-+
- int
- xrdp_input_unicode_destroy(void)
- {
-@@ -354,11 +483,7 @@
+     LOG(LOG_LEVEL_DEBUG, "xrdp_input_unicode_destory: ibus input is under destory");
++    ibus_flush_main_loop();
      if (last_input_name)
      {
          LOG(LOG_LEVEL_INFO, "xrdp_input_unicode_destory: ibus engine rolling back to origin: %s", last_input_name);
--        if (!ibus_bus_set_global_engine(bus, last_input_name))
--        {
--            LOG(LOG_LEVEL_ERROR, "xrdp_input_unicode_destroy: engine restore failed");
--            rv = 1;
--        }
-+        rv = ibus_call_on_main_loop(ibus_restore_cb, last_input_name);
-     }
- 
-     g_clear_pointer(&last_input_name, g_free);
