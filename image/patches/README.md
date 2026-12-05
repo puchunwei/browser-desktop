@@ -111,6 +111,13 @@ IBus panel draws the candidate window. Phone keyboards keep using RDP Unicode in
 `tests/rdp-client/pinyin-input.py` types `nihao` with Unicode input disabled and checks
 that the first candidate is committed after a preceding Unicode connection.
 
+`unicode-ready-and-threading.patch` is a local fix applied after `lazy-unicode-engine.patch`:
+it pre-initializes IBus in `chansrv` at session start (eliminating the first-round
+Unicode setup race without eagerly switching away from `libpinyin`), marshals IBus
+engine switches/commits onto the GLib main loop thread via `g_idle_add`, and replaces
+the 2-second-per-keystroke synchronous wait when unfocused with a bounded 500 ms probe
+and 1-second cooldown so `chansrv` clipboard and channels cannot freeze.
+
 ## Isolated input verification
 
 `ordered-unicode.patch` is a local follow-up: normal printable Unicode uses

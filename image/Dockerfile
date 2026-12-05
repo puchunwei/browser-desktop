@@ -23,6 +23,7 @@ RUN cd xrdp-0.10.6.1 \
     && patch -p1 < /patches/queued-resize.patch \
     && patch -p1 < /patches/ordered-unicode.patch \
     && patch -p1 < /patches/lazy-unicode-engine.patch \
+    && patch -p1 < /patches/unicode-ready-and-threading.patch \
     && patch -p1 < /patches/large-bitmap.patch \
     && patch -p1 < /patches/display-scale.patch \
     && autoreconf -fi \
@@ -37,6 +38,8 @@ RUN cd xrdp-0.10.6.1 \
 
 COPY tests/display-scale-c.py /build/display-scale-c.py
 RUN python3 -I /build/display-scale-c.py /build/xrdp-0.10.6.1 /build/check-scale
+COPY tests/unicode-routing.py /build/unicode-routing.py
+RUN python3 -I /build/unicode-routing.py /build/xrdp-0.10.6.1/xrdp/xrdp_wm.c /build/xrdp-0.10.6.1/xrdp/xrdp_types.h /build/check-unicode
 
 FROM ${DEBIAN_IMAGE} AS openbox-build
 ARG APT_MIRROR=http://deb.debian.org

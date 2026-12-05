@@ -15,7 +15,65 @@ fi
 # The default panel draws the pinyin candidate window. ibus-libpinyin exits unless the
 # IBus config component (ibus-dconf) is running; its defaults come from the image's gschema
 # override (pinyin starts in English mode, Shift toggles Chinese).
-/usr/bin/ibus-daemon --daemonize --xim
+# Supervise ibus-daemon in a lightweight loop so crashes recover physical-keyboard IME.
+ibus_daemon_pid_file="/run/browser-desktop/ibus-daemon.pid"
+(
+    stop_ibus=0
+    started_once=0
+    child_pid=""
+    sleep_pid=""
+    on_stop() {
+        stop_ibus=1
+        [ -z "$child_pid" ] || kill "$child_pid" 2>/dev/null || true
+        [ -z "$sleep_pid" ] || kill "$sleep_pid" 2>/dev/null || true
+    }
+    trap on_stop TERM INT
+    while [ "$stop_ibus" -eq 0 ]; do
+        /usr/bin/ibus-daemon --xim &
+        child_pid=$!
+        printf '%s\n' "$child_pid" > "$ibus_daemon_pid_file" 2>/dev/null || true
+        if [ "$started_once" -eq 1 ]; then
+            (
+                i=0
+                while [ "$i" -lt 25 ]; do
+                    if /usr/bin/ibus engine libpinyin >/dev/null 2>&1 && [ "$(/usr/bin/ibus engine 2>/dev/null)" = libpinyin ]; then
+                        break
+                    fi
+                    i=$((i + 1))
+                    sleep 0.2
+                done
+            ) >/dev/null 2>&1 &
+        fi
+        started_once=1
+        wait "$child_pid" 2>/dev/null || true
+        child_pid=""
+        rm -f "$ibus_daemon_pid_file" 2>/dev/null || true
+        [ "$stop_ibus" -eq 0 ] || break
+        sleep 1 &
+        sleep_pid=$!
+        wait "$sleep_pid" 2>/dev/null || true
+        sleep_pid=""
+    done
+) &
+watchdog_pid=$!
+
+ob_pid=""
+cleanup() {
+    trap '' TERM INT EXIT
+    if [ -n "$ob_pid" ]; then
+        kill "$ob_pid" 2>/dev/null || true
+        wait "$ob_pid" 2>/dev/null || true
+    fi
+    kill "$watchdog_pid" 2>/dev/null || true
+    if [ -f "$ibus_daemon_pid_file" ]; then
+        dpid="$(cat "$ibus_daemon_pid_file" 2>/dev/null || true)"
+        [ -z "$dpid" ] || kill "$dpid" 2>/dev/null || true
+        rm -f "$ibus_daemon_pid_file" 2>/dev/null || true
+    fi
+    wait "$watchdog_pid" 2>/dev/null || true
+}
+trap cleanup TERM INT EXIT
+
 # Select the pinyin engine before the first RDP client connects. Scancode viewers
 # (for example Jump Desktop) type through it; the xrdp Unicode engine takes over
 # only when a viewer sends Unicode characters, and restores this engine on disconnect.
@@ -35,4 +93,9 @@ done
 # The input method daemon belongs to this bus/session and is not coupled to
 # any viewer. Openbox publishes the screen after its own startup, so Chrome
 # starts only when both the window manager and input method are ready.
-exec /usr/bin/openbox --startup '/entrypoint.sh publish-session'
+/usr/bin/openbox --startup '/entrypoint.sh publish-session' &
+ob_pid=$!
+rc=0
+wait "$ob_pid" || rc=$?
+ob_pid=""
+exit "$rc"
