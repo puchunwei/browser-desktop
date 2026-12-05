@@ -260,6 +260,7 @@ if [[ "${1:-}" == "browser" ]]; then
         done
         if [[ -S "$chrome_dbus_sock" ]]; then
             export DBUS_SESSION_BUS_ADDRESS="unix:path=${chrome_dbus_sock}"
+            export DBUS_SYSTEM_BUS_ADDRESS="unix:path=${chrome_dbus_sock}"
         else
             kill -TERM "$dbus_pid" 2>/dev/null || true
             wait "$dbus_pid" 2>/dev/null || true
