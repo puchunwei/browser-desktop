@@ -395,6 +395,120 @@ class DensityTests(unittest.TestCase):
             for line in expected:
                 self.assertIn(line, rendered)
 
+    def test_disconnect_grace_preserves_scale_until_deadline_then_resets(self):
+        worker, birth = self.live_worker()
+        now = [100.0]
+        applied = []
+        policy = self.module.Policy(
+            self.root / 'prefs',
+            self.root / 'state',
+            applied.append,
+            self.worker_lookup,
+            disconnect_grace=20.0,
+            clock=lambda: now[0],
+        )
+        event = dict(
+            op='event', kind='connect', desktop=200, device=100,
+            hint='client-A'.encode().hex(), os=[6, 0], width=1600, height=1000, monitors=[],
+        )
+        self.module.dispatch(policy, json.dumps(event).encode(), 200, worker.pid, 1000, 200, birth)
+        self.assertEqual(policy.status()['scale'], 200)
+        worker.terminate()
+        worker.wait()
+
+        # Immediately after disconnect, scale remains 200 during the 20s grace window.
+        policy.expire_worker()
+        self.assertEqual(policy.status()['scale'], 200)
+        now[0] = 115.0
+        policy.expire_worker()
+        self.assertEqual(policy.status()['scale'], 200)
+
+        # Once the grace deadline passes, scale resets to 100.
+        now[0] = 120.5
+        policy.expire_worker()
+        self.assertEqual(policy.status()['scale'], 100)
+        self.assertEqual(policy.status()['source'], 'default')
+
+    def test_disconnect_grace_still_protects_old_client_preference_on_manual_set(self):
+        worker, birth = self.live_worker()
+        now = [50.0]
+        policy = self.module.Policy(
+            self.root / 'prefs',
+            self.root / 'state',
+            self.applied.append,
+            self.worker_lookup,
+            disconnect_grace=20.0,
+            clock=lambda: now[0],
+        )
+        event = dict(
+            op='event', kind='connect', desktop=200, device=100,
+            hint='client-A'.encode().hex(), os=[6, 0], width=1600, height=1000, monitors=[],
+        )
+        self.module.dispatch(policy, json.dumps(event).encode(), 200, worker.pid, 1000, 200, birth)
+        policy.set('300')
+        saved_preferences = (self.root / 'prefs').read_text()
+        worker.terminate()
+        worker.wait()
+
+        policy.expire_worker()
+        policy.set('150')
+        self.assertEqual((self.root / 'prefs').read_text(), saved_preferences)
+        self.assertEqual(policy.status()['scale'], 150)
+
+    def test_new_client_during_disconnect_grace_cancels_reset_immediately(self):
+        worker1, birth1 = self.live_worker()
+        worker2, birth2 = self.live_worker()
+        now = [100.0]
+        policy = self.module.Policy(
+            self.root / 'prefs',
+            self.root / 'state',
+            self.applied.append,
+            self.worker_lookup,
+            disconnect_grace=20.0,
+            clock=lambda: now[0],
+        )
+        ev1 = dict(op='event', kind='connect', desktop=200, device=100,
+                   hint='client-A'.encode().hex(), os=[6, 0], width=1600, height=1000, monitors=[])
+        self.module.dispatch(policy, json.dumps(ev1).encode(), 200, worker1.pid, 1000, 200, birth1)
+        worker1.terminate()
+        worker1.wait()
+
+        now[0] = 105.0
+        policy.expire_worker()
+        ev2 = dict(op='event', kind='connect', desktop=300, device=100,
+                   hint='client-B'.encode().hex(), os=[6, 0], width=1170, height=2532, monitors=[])
+        self.module.dispatch(policy, json.dumps(ev2).encode(), 200, worker2.pid, 1000, 200, birth2)
+        self.assertEqual(policy.status()['scale'], 300)
+
+        # Old grace deadline at t=120 must NOT reset the new client.
+        now[0] = 125.0
+        policy.expire_worker()
+        self.assertEqual(policy.status()['scale'], 300)
+
+    def test_xsettings_caches_selection_ready_for_poll_interval(self):
+        now = [10.0]
+        daemon = self.module.XSettings(self.root / 'xsettings.conf', check_interval=5.0, clock=lambda: now[0])
+        with patch.object(self.module, 'selection_ready', return_value=True) as probe, \
+                patch.object(self.module.subprocess, 'Popen') as popen, \
+                contextlib.redirect_stderr(io.StringIO()):
+            popen.return_value.poll.return_value = None
+            self.assertFalse(daemon.ready())
+            now[0] = 11.0
+            self.assertTrue(daemon.ready())
+            now[0] = 13.0
+            self.assertTrue(daemon.ready())
+            self.assertEqual(probe.call_count, 1)
+            now[0] = 16.5
+            self.assertTrue(daemon.ready())
+            self.assertEqual(probe.call_count, 2)
+
+    def test_read_session_env_detects_changed_display_and_rejects_bad_files(self):
+        session = self.root / 'session'
+        session.write_text('DISPLAY=:11.0\nXAUTHORITY=/home/alice/.Xauthority\n')
+        self.assertEqual(self.module.read_session_env(session), (':11.0', '/home/alice/.Xauthority'))
+        session.write_text('DISPLAY=:11.0\nEXTRA=1\n')
+        self.assertIsNone(self.module.read_session_env(session))
+
 
 if __name__ == '__main__':
     unittest.main()

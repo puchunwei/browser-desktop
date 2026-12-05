@@ -51,9 +51,12 @@ def atomic_json(path, value):
 
 
 class Policy:
-    def __init__(self, preferences, state, apply, worker_lookup=None):
+    def __init__(self, preferences, state, apply, worker_lookup=None, disconnect_grace=0.0, clock=None):
         self.worker_lookup = worker_lookup or worker_birth
         self.preferences, self.state, self.apply = preferences, state, apply
+        self.disconnect_grace = max(0.0, float(disconnect_grace))
+        self.clock = clock
+        self._grace_deadline = None
         saved = read_json(preferences)
         self.preferences_map = saved if (isinstance(saved, dict) and len(saved) <= 256 and
             all(KEY.fullmatch(k) and type(v) is int and str(v) in PRESETS for k, v in saved.items())) else {}
@@ -73,6 +76,9 @@ class Policy:
         self.last_scale = None
         self.sync()
 
+    def _now(self):
+        return self.clock() if self.clock else time.monotonic()
+
     def status(self):
         return dict(scale=self.current['override'] or self.current['desktop'],
                     source='manual' if self.current['override'] else self.current['source'],
@@ -86,12 +92,25 @@ class Policy:
         atomic_json(self.state, self.current)
 
     def expire_worker(self):
+        now = self._now()
         if self.current['pid'] and self.worker_lookup(self.current['pid']) != self.current['birth']:
-            self.current = dict(pid=0, birth=0, key='', desktop=100, source='default', override=None, geometry=[0, 0])
+            self.current.update(pid=0, birth=0, key='')
+            if self.disconnect_grace > 0 and self.status()['scale'] != 100:
+                self._grace_deadline = now + self.disconnect_grace
+                atomic_json(self.state, self.current)
+                return
+            self._grace_deadline = None
+            self.current.update(desktop=100, source='default', override=None, geometry=[0, 0])
+            self.sync()
+            return
+        if self._grace_deadline is not None and now >= self._grace_deadline:
+            self._grace_deadline = None
+            self.current.update(desktop=100, source='default', override=None, geometry=[0, 0])
             self.sync()
 
     def event(self, event, pid, birth=0):
         self.expire_worker()
+        self._grace_deadline = None
         same_worker = (pid, birth) == (self.current['pid'], self.current['birth'])
         if event['kind'] == 'resize' and not same_worker and self.current['pid']:
             return
@@ -115,6 +134,7 @@ class Policy:
         if value != 'auto' and value not in PRESETS:
             raise ValueError('invalid preset')
         self.expire_worker()
+        self._grace_deadline = None
         override = None if value == 'auto' else int(value)
         key = self.current['key']
         if key:
@@ -255,8 +275,16 @@ class OpenboxMenu:
 
 
 class XSettings:
-    def __init__(self, path, menu=None):
+    def __init__(self, path, menu=None, check_interval=5.0, clock=None):
         self.path, self.child, self.retry_at, self.menu = path, None, 0, menu
+        self.check_interval = check_interval
+        self.clock = clock
+        self._last_x11_check = float('-inf')
+        self._last_x11_ok = False
+        self.consecutive_failures = 0
+
+    def _now(self):
+        return self.clock() if self.clock else time.monotonic()
 
     def apply(self, scale):
         if self.menu:
@@ -266,14 +294,27 @@ class XSettings:
         temporary.replace(self.path)
         if self.child and self.child.poll() is None:
             self.child.send_signal(signal.SIGHUP)
+            self._last_x11_check = float('-inf')
 
     def ready(self):
         if self.menu:
             self.menu.ensure()
-        if self.child and self.child.poll() is None:
-            return selection_ready()
-        if time.monotonic() >= self.retry_at:
-            self.retry_at = time.monotonic() + 2
+        now = self._now()
+        if self.child is not None:
+            if self.child.poll() is None:
+                if self._last_x11_ok and (now - self._last_x11_check) < self.check_interval:
+                    return True
+                ok = selection_ready()
+                self._last_x11_check = now
+                self._last_x11_ok = ok
+                self.consecutive_failures = 0 if ok else self.consecutive_failures + 1
+                return ok
+            self._last_x11_ok = False
+            self._last_x11_check = float('-inf')
+            self.child = None
+            self.consecutive_failures += 1
+        if now >= self.retry_at:
+            self.retry_at = now + 2
             try:
                 # Keep child diagnostics free of client metadata and profile data.
                 parent_pid = os.getpid()
@@ -282,6 +323,7 @@ class XSettings:
                                                preexec_fn=lambda: child_guard(parent_pid))
             except OSError:
                 self.child = None
+                self.consecutive_failures += 1
             print('display-scale: starting XSettings service', file=sys.stderr, flush=True)
         return False
 
@@ -304,17 +346,50 @@ def worker_birth(pid):
         return 0
 
 
+def read_session_env(path=RUNTIME / 'session'):
+    """Safely read DISPLAY and XAUTHORITY from the session file without shell execution."""
+    try:
+        if not path.is_file() or path.is_symlink():
+            return None
+        disp = ''
+        xauth = ''
+        for line in path.read_text(encoding='utf-8').splitlines():
+            if not line:
+                continue
+            if line.startswith('DISPLAY='):
+                disp = line[len('DISPLAY='):]
+            elif line.startswith('XAUTHORITY='):
+                xauth = line[len('XAUTHORITY='):]
+            else:
+                return None
+        return (disp, xauth) if disp else None
+    except OSError:
+        return None
+
+
+def _disconnect_grace_seconds():
+    raw = os.environ.get('DISPLAY_SCALE_DISCONNECT_GRACE_SEC', '20')
+    try:
+        value = float(raw)
+        return value if value > 0 else 0.0
+    except ValueError:
+        return 20.0
+
+
 def serve():
     os.umask(0o077)
     desktop_uid = os.getuid()
     xrdp_uid = pwd.getpwnam('xrdp').pw_uid
+    initial_session = (os.environ.get('DISPLAY', ''), os.environ.get('XAUTHORITY', ''))
+    exit_code = 0
     # Lock survives stale socket files, but never permits two controller owners.
     with (RUNTIME / 'display-scale.lock').open('w') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         daemon = XSettings(RUNTIME / 'xsettings.conf', OpenboxMenu(
             Path('/etc/xdg/openbox/rc.xml'), Path.home() / '.config/openbox/rc.xml'))
         policy = Policy(Path(os.environ['BROWSER_PROFILE_DIR']) / '.browser-desktop-scale.json',
-                        RUNTIME / 'display-scale-state.json', daemon.apply)
+                        RUNTIME / 'display-scale-state.json', daemon.apply,
+                        disconnect_grace=_disconnect_grace_seconds())
         server = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
         server.setsockopt(socket.SOL_SOCKET, socket.SO_PASSCRED, 1)
         Path(SOCKET).unlink(missing_ok=True)
@@ -331,8 +406,17 @@ def serve():
         signal.signal(signal.SIGINT, stop)
         try:
             while running:
+                current_session = read_session_env()
+                if current_session is not None and current_session != initial_session:
+                    print('display-scale: session display changed, restarting', file=sys.stderr, flush=True)
+                    exit_code = 1
+                    break
                 policy.expire_worker()
                 ready = daemon.ready()
+                if daemon.consecutive_failures >= 10:
+                    print('display-scale: display unreachable, restarting', file=sys.stderr, flush=True)
+                    exit_code = 1
+                    break
                 try:
                     data, credentials, flags, address = server.recvmsg(MAX_EVENT + 1, socket.CMSG_SPACE(12))
                 except socket.timeout:
@@ -361,6 +445,7 @@ def serve():
             server.close()
             Path(SOCKET).unlink(missing_ok=True)
             daemon.close()
+    return exit_code
 
 
 def request(op, value=None):
@@ -380,8 +465,7 @@ def main():
     parser.add_argument('value', nargs='?', choices=('auto', '100', '150', '200', '300'))
     args = parser.parse_args()
     if args.command == 'serve':
-        serve()
-        return 0
+        return serve()
     if args.command == 'set' and args.value is None:
         parser.error('set requires a preset')
     try:
