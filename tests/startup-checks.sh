@@ -59,6 +59,8 @@ expect_refusal system-user 'is a reserved system account' "${base[@]}" -e DESKTO
 expect_refusal missing-secret 'missing RDP password file /run/secrets/rdp' "${base[@]}" -e RDP_PASSWORD_FILE=/run/secrets/rdp
 expect_refusal bad-tz 'unknown TZ' "${base[@]}" -e TZ=Mars/Base
 expect_refusal bad-codec 'RDP_CODEC must be rfx or h264' "${base[@]}" -e RDP_CODEC=bogus
+expect_refusal bad-memory-saver 'BROWSER_MEMORY_SAVER must be' "${base[@]}" -e BROWSER_MEMORY_SAVER=bogus
+expect_refusal bad-memory-guard 'BROWSER_MEMORY_GUARD must be' "${base[@]}" -e BROWSER_MEMORY_GUARD=bogus
 expect_refusal short-password 'RDP password must be at least 20 characters' "${base[@]}" -e RDP_PASSWORD=too-short
 expect_refusal both-passwords 'set either RDP_PASSWORD or RDP_PASSWORD_FILE' "${base[@]}" \
     -e RDP_PASSWORD=configured-password-0123456789 -e RDP_PASSWORD_FILE=/run/secrets/rdp
@@ -88,6 +90,26 @@ grep -q 'Chrome sandbox unavailable' <<<"$logs" || fail 'missing sandbox fallbac
 in_c alice pgrep -u alice -x chrome >/dev/null || fail 'Chrome is not running as alice'
 in_c alice pgrep -a -u alice -x chrome | grep -q -- '--disable-gpu-compositing' || fail 'Chrome is missing --disable-gpu-compositing'
 in_c alice pgrep -a -u alice -x chrome | grep -q -- '--no-sandbox' || fail 'fallback did not add --no-sandbox'
+in_c alice pgrep -a -u alice -x chrome | grep -q -- '--disk-cache-size=536870912' || fail 'Chrome is missing --disk-cache-size'
+in_c alice pgrep -a -u alice -x chrome | grep -q -- '--js-flags=--max-old-space-size=2048' || fail 'Chrome is missing V8 heap cap'
+in_c alice pgrep -a -u alice -x chrome | grep -q -- '--remote-debugging-port=9222' || fail 'loopback Chrome did not bind CDP_PORT directly'
+in_c alice pgrep -u alice -f '/usr/local/bin/memory-guard.py serve' >/dev/null || fail 'memory-guard is not running as alice'
+in_c alice python3 -I -c "import json; d=json.load(open('/etc/opt/chrome/policies/recommended/memory.json',encoding='utf-8')); assert d=={'HighEfficiencyModeEnabled':True,'MemorySaverModeSavings':1,'BackgroundModeEnabled':False}, d" || fail 'recommended memory policy mismatch'
+in_c alice python3 -I -c "
+for p in ('/proc/net/tcp', '/proc/net/tcp6'):
+    try: lines = open(p, encoding='utf-8').read().splitlines()[1:]
+    except OSError: continue
+    for l in lines:
+        f = l.split()
+        if len(f) >= 4 and f[3] == '0A' and f[1].rsplit(':', 1)[1].upper() == '2407':
+            raise SystemExit(1)
+" || fail 'unexpected port 9223 listener in loopback mode'
+xrdp_errors_before="$(in_c alice grep -c '\[ERROR\]' /var/log/xrdp.log || true)"
+in_c alice /entrypoint.sh health
+in_c alice /entrypoint.sh health
+xrdp_errors_after="$(in_c alice grep -c '\[ERROR\]' /var/log/xrdp.log || true)"
+[[ "$xrdp_errors_before" == "$xrdp_errors_after" ]] || fail "healthcheck logged new xrdp errors ($xrdp_errors_before -> $xrdp_errors_after)"
+if grep -q 'Failed to connect to the bus' <<<"$logs"; then fail 'Chrome logged D-Bus connection errors'; fi
 if in_c alice sh -c 'command -v x11vnc || command -v vncpasswd || command -v chromium'; then
     fail 'VNC tools or Debian Chromium are still installed'
 fi
@@ -223,6 +245,11 @@ echo 'OK: configured RDP password applied privately'
 wait_healthy sandbox
 logs="$("${docker[@]}" logs "$prefix-sandbox" 2>&1)"
 grep -q 'without authentication' <<<"$logs" || fail 'non-loopback CDP did not warn'
+in_c sandbox pgrep -u browser -x socat >/dev/null || fail 'socat is not running as desktop user'
+if in_c sandbox pgrep -u root -x socat >/dev/null; then fail 'socat is still running as root'; fi
+if in_c sandbox pgrep -u root -f 'memory-guard\.py|display-scale\.py|/entrypoint\.sh browser' >/dev/null; then
+    fail 'non-root service wrapper is running as root'
+fi
 if in_c sandbox pgrep -a -u browser -x chrome | grep -q -- '--no-sandbox'; then
     grep -q 'Chrome sandbox unavailable' <<<"$logs" || fail 'Chrome runs without sandbox and without a warning'
     [[ "${REQUIRE_SANDBOX:-1}" != 1 ]] || fail 'Chrome sandbox unavailable with the repository seccomp profile'
