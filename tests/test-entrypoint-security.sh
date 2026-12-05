@@ -118,4 +118,16 @@ p2="$(run_helper CDP_BIND_ADDRESS=0.0.0.0 CDP_PORT=9222 TEST_CMD='cdp_internal_p
 p3="$(run_helper CDP_BIND_ADDRESS=0.0.0.0 CDP_PORT=9223 TEST_CMD='cdp_internal_port')"
 [[ "$p3" == "9224" ]] || { echo "FAIL collision cdp_internal_port: $p3" >&2; exit 1; }
 
+# 5. check_rdp_listening inspects /proc/net/tcp{,6} LISTEN state without opening a TCP connection.
+fake_tcp="$tmp_dir/tcp"
+cat >"$fake_tcp" <<'EOF'
+  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+   0: 00000000:170C 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 123 1
+   1: 0100007F:9999 0100007F:170C 01 00000000:00000000 00:00000000 00000000     0        0 124 1
+EOF
+run_helper TEST_CMD="check_rdp_listening 5900 '$fake_tcp'"
+if run_helper TEST_CMD="check_rdp_listening 3389 '$fake_tcp'" 2>/dev/null; then
+    echo "FAIL: check_rdp_listening matched absent port" >&2; exit 1
+fi
+
 echo "OK: entrypoint security helper tests passed"

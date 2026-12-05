@@ -97,6 +97,31 @@ load_display() {
     xdpyinfo >/dev/null 2>&1
 }
 
+check_rdp_listening() {
+    local port=${1:-${RDP_PORT:-3389}}
+    shift || true
+    if [[ $# -eq 0 ]]; then
+        set -- /proc/net/tcp /proc/net/tcp6
+    fi
+    python3 -I - "$port" "$@" <<'PY'
+import sys
+target_hex = f'{int(sys.argv[1]):04X}'
+for path in sys.argv[2:]:
+    try:
+        with open(path, 'r', encoding='utf-8') as f:
+            next(f, None)
+            for line in f:
+                fields = line.split()
+                if len(fields) >= 4 and fields[3] == '0A':
+                    local = fields[1].rsplit(':', 1)
+                    if len(local) == 2 and local[1].upper() == target_hex:
+                        raise SystemExit(0)
+    except OSError:
+        pass
+raise SystemExit(1)
+PY
+}
+
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
 # Openbox invokes this only after both IBus and the window manager are ready.
 # Publishing earlier lets Chrome miss its startup maximize request.
@@ -199,9 +224,14 @@ if [[ "${1:-}" == "cdp" ]]; then
 fi
 
 if [[ "${1:-}" == "health" ]]; then
-    curl -fsS "http://$(probe_host "$CDP_BIND_ADDRESS"):${CDP_PORT}/json/version" >/dev/null
+    curl --connect-timeout 2 --max-time 3 -fsS "http://$(probe_host "$CDP_BIND_ADDRESS"):${CDP_PORT}/json/version" >/dev/null
     load_display
-    exec 3<>"/dev/tcp/$(probe_host "$RDP_BIND_ADDRESS")/${RDP_PORT}"
+    /usr/local/bin/display-scale.py status >/dev/null
+    pgrep -x xrdp >/dev/null
+    pgrep -x xrdp-sesman >/dev/null
+    pgrep -u "$DESKTOP_USER" -x ibus-daemon >/dev/null
+    pgrep -u "$DESKTOP_USER" -x xrdp-chansrv >/dev/null
+    check_rdp_listening "$RDP_PORT"
     exit 0
 fi
 
@@ -218,6 +248,32 @@ if [[ "${1:-}" == "browser" ]]; then
         sleep 0.5
     done
     clean_stale_chrome_locks
+    chrome_dbus_sock=/run/browser-desktop/chrome-dbus.sock
+    rm -f "$chrome_dbus_sock"
+    dbus_pid=""
+    if command -v dbus-daemon >/dev/null 2>&1; then
+        /usr/bin/dbus-daemon --session --nopidfile --nofork --address="unix:path=${chrome_dbus_sock}" >/dev/null 2>&1 &
+        dbus_pid=$!
+        for ((i=0; i<20; i++)); do
+            [[ -S "$chrome_dbus_sock" ]] && break
+            sleep 0.05
+        done
+        if [[ -S "$chrome_dbus_sock" ]]; then
+            export DBUS_SESSION_BUS_ADDRESS="unix:path=${chrome_dbus_sock}"
+        else
+            kill -TERM "$dbus_pid" 2>/dev/null || true
+            wait "$dbus_pid" 2>/dev/null || true
+            dbus_pid=""
+        fi
+    fi
+    cleanup_chrome_dbus() {
+        if [[ -n "${dbus_pid:-}" ]]; then
+            kill -TERM "$dbus_pid" 2>/dev/null || true
+            wait "$dbus_pid" 2>/dev/null || true
+            dbus_pid=""
+        fi
+        rm -f "$chrome_dbus_sock"
+    }
     internal_cdp_port="$(cdp_internal_port)"
     extra_args=("--remote-debugging-port=${internal_cdp_port}")
     if [[ "${BROWSER_DISK_CACHE_SIZE_MB:-512}" -gt 0 ]]; then
@@ -251,12 +307,14 @@ except Exception:
 PY
         wait "$browser_pid" 2>/dev/null || true
         rm -f "$browser_pid_file"
+        cleanup_chrome_dbus
         exit 0
     }
     trap shutdown_browser TERM INT
     rc=0
     wait "$browser_pid" || rc=$?
     rm -f "$browser_pid_file"
+    cleanup_chrome_dbus
     exit "$rc"
 fi
 
