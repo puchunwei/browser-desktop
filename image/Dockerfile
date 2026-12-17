@@ -71,7 +71,11 @@ RUN cd openbox-3.6.1 \
 FROM ${DEBIAN_IMAGE}
 ARG APT_MIRROR=http://deb.debian.org
 # forky provides only the RDP stack (xrdp 0.10 with GFX/H.264); everything else is trixie.
+# forky has since moved xrdp to 0.10.7-1, so the pinned 0.10.6.1-3 package is taken
+# from snapshot.debian.org and verified by SHA256.
 ARG XRDP_VERSION=0.10.6.1-3
+ARG XRDP_DEB_URL=https://snapshot.debian.org/archive/debian/20260912T203535Z/pool/main/x/xrdp/xrdp_0.10.6.1-3_amd64.deb
+ARG XRDP_DEB_SHA256=3aafa7e6eee2cb4364524c600b3f3be62213295450a4d2edad05c6bd79d2f4a5
 ARG XORGXRDP_VERSION=1:0.10.5-2
 # Pin the official package and verify its bytes; provenance is the signed
 # Google Linux repository's Packages index.
@@ -88,10 +92,14 @@ COPY image/apt/write-sources.sh /usr/local/sbin/write-sources.sh
 RUN sh /usr/local/sbin/write-sources.sh "$APT_MIRROR" \
     && printf '#!/bin/sh\nexit 101\n' > /usr/sbin/policy-rc.d && chmod 755 /usr/sbin/policy-rc.d \
     && apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-    xrdp=${XRDP_VERSION} xorgxrdp=${XORGXRDP_VERSION} xserver-xorg-core xserver-xorg-legacy \
+    xorgxrdp=${XORGXRDP_VERSION} xserver-xorg-core xserver-xorg-legacy \
     openbox supervisor socat curl ca-certificates libnss3-tools openssl xsettingsd \
     x11-utils x11-xserver-utils xauth fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji \
     python3 python3-websocket procps ibus ibus-gtk3 ibus-libpinyin dbus-x11 xz-utils \
+    && curl -fL --retry 3 "${XRDP_DEB_URL}" -o /var/cache/xrdp.deb \
+    && echo "${XRDP_DEB_SHA256}  /var/cache/xrdp.deb" | sha256sum -c - \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends /var/cache/xrdp.deb \
+    && rm -f /var/cache/xrdp.deb \
     && curl -fL --retry 3 \
         "https://dl.google.com/linux/chrome/deb/pool/main/g/google-chrome-stable/google-chrome-stable_${CHROME_VERSION}_amd64.deb" \
         -o /var/cache/google-chrome.deb \
@@ -113,7 +121,8 @@ RUN set -eux; \
     rm -f /tmp/node.tar.xz; \
     npm install --global --prefix /usr/local --no-audit --no-fund --loglevel=error "whistle@${WHISTLE_VERSION}"; \
     npm cache clean --force; \
-    rm -rf /root/.npm; \
+    rm -rf /root/.npm /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
+        /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack; \
     node --version; \
     test -x /usr/local/bin/w2
 

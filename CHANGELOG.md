@@ -5,7 +5,8 @@
 - 镜像内置未配置的 Whistle 2.10.16（Node.js 24.14.0）本地代理：
   - `supervisord` 以桌面用户常驻 `/entrypoint.sh whistle`，默认仅监听 `127.0.0.1:8899`；规则、上游和证书不随镜像预置，全部保存在 `/data/whistle`（`WHISTLE_DATA_DIR`），由用户通过 `http://127.0.0.1:8899/` 管理或通过卷挂载导入。
   - 新增 `WHISTLE_PORT`、`WHISTLE_BIND_ADDRESS`、`WHISTLE_DATA_DIR` 环境变量；healthcheck 增加 Whistle 回环探活。
-  - 镜像隐私扫描允许 npm 包 whistle 上游公开的 `assets/emudhra.pem` 兼容样例密钥。
+  - 镜像隐私扫描允许 npm 包 whistle 上游公开的 `assets/emudhra.pem` 兼容样例密钥；安装完成后移除镜像运行时不需要的 npm/corepack（其自带文档含私钥示例文本）。
+- 构建修复：forky 已将 xrdp 升级到 0.10.7-1，改为从 snapshot.debian.org 安装并校验固定 SHA256 的 `xrdp 0.10.6.1-3`，保持与已打补丁的 0.10.6.1 源码一致。
 
 ## 157.0.8103.38-20261205
 
