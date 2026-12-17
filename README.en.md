@@ -50,6 +50,12 @@ Chinese input: phone keyboards send RDP Unicode text directly. Physical keyboard
 Windows Remote Desktop and other scancode clients) use the built-in remote pinyin engine: it
 starts in English, and Shift toggles Chinese.
 
+Whistle (unconfigured, `127.0.0.1:8899` by default) is bundled for browser-extension proxying: no
+rules, upstreams or certificates are baked in; data lives in `/data/whistle` (`WHISTLE_DATA_DIR`,
+`WHISTLE_PORT`, `WHISTLE_BIND_ADDRESS`), and its management UI is at `http://127.0.0.1:8899/` from
+inside the container (or the host loopback when using host networking). Its default behavior is a
+direct proxy until rules are configured. See the Chinese README for HTTPS certificate trust notes.
+
 Configuration, CDP, backup and troubleshooting are documented in the Chinese [README](README.md);
 variable names and log messages are identical. Security notes: [SECURITY.md](SECURITY.md).
 

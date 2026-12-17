@@ -92,9 +92,20 @@ docker run -d --name browser-desktop \
 | `BROWSER_MAX_OLD_SPACE_SIZE_MB` | `2048` | 单渲染进程 V8 堆上限（MiB），`0` 表示不限制 |
 | `BROWSER_MEMORY_GUARD` | `auto` | `auto`：当容器设置了 cgroup 内存上限时自动启用意图保护（发送原生 CDP 内存压力通知，极端情况下平滑重建膨胀的 SwiftShader GPU 进程，不关闭标签页）；`off`：关闭 |
 | `BROWSER_PROFILE_DIR` / `BROWSER_DOWNLOADS_DIR` / `RDP_STATE_DIR` | `/data/profile` / `/data/downloads` / `/data/rdp` | 数据位置，默认都在 `/data` 卷 |
+| `WHISTLE_DATA_DIR` | `/data/whistle` | 镜像内置 Whistle 的数据目录（规则、上游、证书），默认在 `/data` 卷 |
+| `WHISTLE_PORT` / `WHISTLE_BIND_ADDRESS` | `8899` / `127.0.0.1` | Whistle 本地代理监听，默认只在容器回环可用 |
 
 - 自己的 TLS 证书：把 `cert.pem` 与 `key.pem` 放到数据卷的 `rdp/tls/` 后重启。
 - 企业或自签 CA：把 `*.crt` 挂载到 `/ca-anchors`（只读即可）。
+
+### Whistle 本地代理
+
+镜像内置未配置的 [Whistle](https://wproxy.org/)（`WHISTLE_PORT`，默认 `127.0.0.1:8899`），由 supervisord 以桌面用户常驻，
+数据保存在 `WHISTLE_DATA_DIR`（默认 `/data/whistle`）。镜像不预置任何规则、上游代理或证书；首次启动后才生成根证书。
+在容器内（或 host 网络的同一回环）用 Chrome 打开 `http://127.0.0.1:8899/` 即可导入规则组并勾选启用。
+Whistle 的默认行为是直连目标；需要它作为浏览器代理时由 ZeroOmega 等扩展把代理指向 `127.0.0.1:8899`。
+启用 `reqHeaders://`、`jsAppend://` 等需要改写 HTTPS 内容的规则时，把 `$WHISTLE_DATA_DIR/.whistle/certs/root.crt`
+挂载到 `/ca-anchors` 或导入 Chrome 信任库后重启容器。`WHISTLE_BIND_ADDRESS` 改为非回环地址时没有认证，应只发布到可信网络。
 
 ## 让同机程序使用 CDP
 
@@ -112,7 +123,7 @@ Playwright 示例：`chromium.connectOverCDP('http://127.0.0.1:9222')`。附着�
 
 ## 数据、备份与升级
 
-数据全部在 `/data`：`profile/`（浏览器资料）、`downloads/`、`rdp/`（密码与证书，私有）。
+数据全部在 `/data`：`profile/`（浏览器资料）、`downloads/`、`rdp/`（密码与证书，私有）、`whistle/`（Whistle 规则与证书）。
 
 ```bash
 docker compose stop                                  # 冷备份：先停止，确保 Chrome 写盘

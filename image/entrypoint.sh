@@ -10,6 +10,9 @@ export DESKTOP_USER="${DESKTOP_USER:-browser}"
 # Remember whether the deployer chose a password file before applying the default.
 password_file_set="${RDP_PASSWORD_FILE:+1}"
 export RDP_PASSWORD_FILE="${RDP_PASSWORD_FILE:-${RDP_STATE_DIR:-/data/rdp}/password}"
+export WHISTLE_DATA_DIR="${WHISTLE_DATA_DIR:-/data/whistle}"
+export WHISTLE_BIND_ADDRESS="${WHISTLE_BIND_ADDRESS:-127.0.0.1}"
+export WHISTLE_PORT="${WHISTLE_PORT:-8899}"
 
 fail() { echo "browser-desktop: $*" >&2; exit 1; }
 warn() { echo "browser-desktop: WARNING: $*" >&2; }
@@ -150,6 +153,18 @@ if [[ "${1:-}" == "memory-guard" ]]; then
     drop_privs_exec /usr/local/bin/memory-guard.py serve
 fi
 
+# Whistle runs unconfigured as the desktop user; its rules and certificates persist in WHISTLE_DATA_DIR.
+if [[ "${1:-}" == "whistle" ]]; then
+    if [[ "$(id -u)" -eq 0 ]]; then
+        export PATH="/usr/local/bin:/usr/bin:/bin${PATH:+:$PATH}"
+        drop_privs_exec /entrypoint.sh whistle
+    fi
+    export PATH="/usr/local/bin:/usr/bin:/bin${PATH:+:$PATH}"
+    export WHISTLE_PATH="$WHISTLE_DATA_DIR"
+    exec /usr/local/bin/node /usr/local/lib/node_modules/whistle/bin/whistle.js run \
+        -H "$WHISTLE_BIND_ADDRESS" -p "$WHISTLE_PORT"
+fi
+
 if [[ "${1:-}" == "sesman" ]]; then
     /usr/sbin/xrdp-sesman --nodaemon &
     sesman_pid=$!
@@ -232,6 +247,7 @@ if [[ "${1:-}" == "health" ]]; then
     pgrep -u "$DESKTOP_USER" -x ibus-daemon >/dev/null
     pgrep -u "$DESKTOP_USER" -x xrdp-chansrv >/dev/null
     check_rdp_listening "$RDP_PORT"
+    curl --connect-timeout 2 --max-time 3 -fsS "http://$(probe_host "$WHISTLE_BIND_ADDRESS"):${WHISTLE_PORT}/cgi-bin/init" >/dev/null
     exit 0
 fi
 
@@ -350,12 +366,18 @@ case "${BROWSER_MEMORY_GUARD:-auto}" in
     auto|off) ;;
     *) fail 'BROWSER_MEMORY_GUARD must be auto or off' ;;
 esac
+[[ "$WHISTLE_PORT" =~ ^[0-9]{1,5}$ ]] && (( 10#$WHISTLE_PORT >= 1 && 10#$WHISTLE_PORT <= 65535 )) \
+    || fail 'WHISTLE_PORT must be an integer between 1 and 65535'
+case "$WHISTLE_BIND_ADDRESS" in
+    127.*) ;;
+    *) warn "Whistle listens on $WHISTLE_BIND_ADDRESS:$WHISTLE_PORT without authentication; publish it only to a host loopback address" ;;
+esac
 [[ "$TZ" =~ ^[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*$ && -f "/usr/share/zoneinfo/$TZ" ]] || fail "unknown TZ $TZ"
 [[ "$(stat -f -c %T /run/xrdp 2>/dev/null || true)" == tmpfs ]] \
     || fail '/run/xrdp must be a tmpfs: add --tmpfs /run/xrdp:rw,nosuid,nodev,size=16m,mode=0755'
 shm_kib="$(df -k --output=size /dev/shm | tail -n 1 | tr -d ' ')"
 (( shm_kib >= 1048576 )) || fail '/dev/shm must be at least 1 GiB: add --shm-size 2g'
-for dir in "$BROWSER_PROFILE_DIR" "$BROWSER_DOWNLOADS_DIR" "$RDP_STATE_DIR"; do
+for dir in "$BROWSER_PROFILE_DIR" "$BROWSER_DOWNLOADS_DIR" "$RDP_STATE_DIR" "$WHISTLE_DATA_DIR"; do
     { mkdir -p "$dir" && touch "$dir/.write-test" && rm -f "$dir/.write-test"; } 2>/dev/null \
         || fail "$dir must be a writable directory"
 done
@@ -539,7 +561,7 @@ PYTHON
 
 # Containers have different hostnames on recreation; stale Chrome locks are invalid.
 clean_stale_chrome_locks
-chown -R "$DESKTOP_USER:$DESKTOP_USER" "$BROWSER_PROFILE_DIR" "$BROWSER_DOWNLOADS_DIR"
+chown -R "$DESKTOP_USER:$DESKTOP_USER" "$BROWSER_PROFILE_DIR" "$BROWSER_DOWNLOADS_DIR" "$WHISTLE_DATA_DIR"
 # Chrome runs as the desktop user. If it cannot reach its profile it silently uses a
 # default one and ignores --remote-debugging-port, so check the path as that user.
 for dir in "$BROWSER_PROFILE_DIR" "$BROWSER_DOWNLOADS_DIR"; do

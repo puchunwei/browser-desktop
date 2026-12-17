@@ -27,6 +27,9 @@ services:
       # CDP_BIND_ADDRESS: "0.0.0.0"
       # BROWSER_MEMORY_SAVER: "balanced"   # "moderate", "balanced" (default), "max", or "off"
       # BROWSER_MEMORY_GUARD: "auto"       # "auto" (default when container has a memory limit) or "off"
+      # Whistle (unconfigured local proxy on 127.0.0.1:8899; rules/certs persist in /data/whistle):
+      # WHISTLE_PORT: "8899"
+      # WHISTLE_BIND_ADDRESS: "127.0.0.1"
     volumes:
       - browser-desktop-data:/data  # profile, downloads, RDP password and TLS identity
     # Required: the container refuses to start without these two.

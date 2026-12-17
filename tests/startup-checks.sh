@@ -61,6 +61,7 @@ expect_refusal bad-tz 'unknown TZ' "${base[@]}" -e TZ=Mars/Base
 expect_refusal bad-codec 'RDP_CODEC must be rfx or h264' "${base[@]}" -e RDP_CODEC=bogus
 expect_refusal bad-memory-saver 'BROWSER_MEMORY_SAVER must be' "${base[@]}" -e BROWSER_MEMORY_SAVER=bogus
 expect_refusal bad-memory-guard 'BROWSER_MEMORY_GUARD must be' "${base[@]}" -e BROWSER_MEMORY_GUARD=bogus
+expect_refusal bad-whistle-port 'WHISTLE_PORT must be' "${base[@]}" -e WHISTLE_PORT=notaport
 expect_refusal short-password 'RDP password must be at least 20 characters' "${base[@]}" -e RDP_PASSWORD=too-short
 expect_refusal both-passwords 'set either RDP_PASSWORD or RDP_PASSWORD_FILE' "${base[@]}" \
     -e RDP_PASSWORD=configured-password-0123456789 -e RDP_PASSWORD_FILE=/run/secrets/rdp
@@ -118,6 +119,20 @@ for file in LICENSE NOTICE packages.txt patches/queued-resize.patch; do
 done
 in_c alice test -s /usr/share/browser-desktop/chrome-seccomp.json || fail 'seccomp profile not shipped'
 in_c alice test -s /usr/share/ibus/component/libpinyin.xml || fail 'remote pinyin engine not installed'
+in_c alice pgrep -u alice -f '/whistle/bin/whistle.js run' >/dev/null || fail 'Whistle is not running as alice'
+in_c alice curl -fsS --max-time 3 http://127.0.0.1:8899/cgi-bin/init >/dev/null || fail 'Whistle is not reachable on 127.0.0.1:8899'
+in_c alice python3 -I -c "
+for p in ('/proc/net/tcp', '/proc/net/tcp6'):
+    try: lines = open(p, encoding='utf-8').read().splitlines()[1:]
+    except OSError: continue
+    for l in lines:
+        f = l.split()
+        if len(f) >= 4 and f[3] == '0A' and f[1].rsplit(':', 1)[1].upper() == '22C3':
+            if p.endswith('tcp6') or f[1].rsplit(':', 1)[0] != '0100007F':
+                raise SystemExit(1)
+" || fail 'Whistle must listen only on 127.0.0.1:8899'
+in_c alice test -d /data/whistle/.whistle || fail 'Whistle data directory is not initialized under /data/whistle'
+in_c alice sh -c 'test -z "$(ls -A /data/whistle/.whistle/rules/files 2>/dev/null)"' || fail 'Whistle must start without configured rules'
 # No taskbar exists, so nothing may iconify a window that can then never be restored.
 in_c alice grep -qx 'gtk-decoration-layout=:maximize,close' /etc/gtk-3.0/settings.ini || fail 'Chrome still offers a minimize button'
 if in_c alice grep -Eq 'action name="(Iconify|ToggleShowDesktop)"|client-menu|<titleLayout>[^<]*I' /etc/xdg/openbox/rc.xml; then

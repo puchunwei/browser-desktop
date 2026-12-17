@@ -2,3 +2,4 @@
 # One prefix per line followed by the third-party reason, e.g.
 # usr/share/example/data.txt  Debian package example: upstream sample key
 usr/share/mime/packages/freedesktop.org.xml  Debian shared-mime-info: MIME magic text for PGP key files, not a key
+usr/local/lib/node_modules/whistle/assets/emudhra.pem  npm package whistle: upstream published emSign/emudhra compatibility sample key, public in the npm package

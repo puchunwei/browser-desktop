@@ -77,6 +77,10 @@ ARG XORGXRDP_VERSION=1:0.10.5-2
 # Google Linux repository's Packages index.
 ARG CHROME_VERSION=157.0.8103.38-1
 ARG CHROME_SHA256=a62b277dc03da2cff50cc04589deb66f6875be339c066d46adb49b49eedb629d
+# Node.js runtime and Whistle proxy. Whistle ships unconfigured: no rules, upstreams or certificates.
+ARG NODE_VERSION=24.14.0
+ARG NODE_SHA256=41cd79bb7877c81605a9e68ec4c91547774f46a40c67a17e34d7179ef11729df
+ARG WHISTLE_VERSION=2.10.16
 COPY image/apt/preferences /etc/apt/preferences.d/browser-desktop
 COPY image/apt/write-sources.sh /usr/local/sbin/write-sources.sh
 # ssl-cert generates a snakeoil key at install time; every image would share it.
@@ -87,7 +91,7 @@ RUN sh /usr/local/sbin/write-sources.sh "$APT_MIRROR" \
     xrdp=${XRDP_VERSION} xorgxrdp=${XORGXRDP_VERSION} xserver-xorg-core xserver-xorg-legacy \
     openbox supervisor socat curl ca-certificates libnss3-tools openssl xsettingsd \
     x11-utils x11-xserver-utils xauth fonts-noto-core fonts-noto-cjk fonts-noto-color-emoji \
-    python3 python3-websocket procps ibus ibus-gtk3 ibus-libpinyin dbus-x11 \
+    python3 python3-websocket procps ibus ibus-gtk3 ibus-libpinyin dbus-x11 xz-utils \
     && curl -fL --retry 3 \
         "https://dl.google.com/linux/chrome/deb/pool/main/g/google-chrome-stable/google-chrome-stable_${CHROME_VERSION}_amd64.deb" \
         -o /var/cache/google-chrome.deb \
@@ -100,6 +104,18 @@ RUN sh /usr/local/sbin/write-sources.sh "$APT_MIRROR" \
     && sed -i 's/^AllowRootLogin=.*/AllowRootLogin=false/;s/^MaxSessions=.*/MaxSessions=1/;s/^Policy=.*/Policy=UB/;s/^KillDisconnected=.*/KillDisconnected=false/;s/^IdleTimeLimit=.*/IdleTimeLimit=0/;s/^param=Xorg$/param=\/usr\/lib\/xorg\/Xorg/' /etc/xrdp/sesman.ini \
     && sed -i 's/^security_layer=.*/security_layer=tls/;s/^tcp_nodelay=.*/tcp_nodelay=true/;s/^new_cursors=.*/new_cursors=false/' /etc/xrdp/xrdp.ini \
     && rm -f /etc/ssl/private/ssl-cert-snakeoil.key /etc/ssl/certs/ssl-cert-snakeoil.pem /etc/xrdp/key.pem /etc/xrdp/cert.pem
+
+# Install the pinned Node.js runtime and an unconfigured Whistle proxy under /usr/local.
+RUN set -eux; \
+    curl -fsSL --retry 3 "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz" -o /tmp/node.tar.xz; \
+    echo "${NODE_SHA256}  /tmp/node.tar.xz" | sha256sum -c -; \
+    tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 --no-same-owner; \
+    rm -f /tmp/node.tar.xz; \
+    npm install --global --prefix /usr/local --no-audit --no-fund --loglevel=error "whistle@${WHISTLE_VERSION}"; \
+    npm cache clean --force; \
+    rm -rf /root/.npm; \
+    node --version; \
+    test -x /usr/local/bin/w2
 
 # Keep Debian's configuration, PAM rules and package-created users/directories.
 COPY --from=xrdp-build /out/usr/sbin/ /usr/sbin/
@@ -131,7 +147,10 @@ ENV DESKTOP_USER=browser \
     BROWSER_MEMORY_SAVER=balanced \
     BROWSER_DISK_CACHE_SIZE_MB=512 \
     BROWSER_MAX_OLD_SPACE_SIZE_MB=2048 \
-    BROWSER_MEMORY_GUARD=auto
+    BROWSER_MEMORY_GUARD=auto \
+    WHISTLE_DATA_DIR=/data/whistle \
+    WHISTLE_BIND_ADDRESS=127.0.0.1 \
+    WHISTLE_PORT=8899
 EXPOSE 3389
 COPY image/entrypoint.sh /entrypoint.sh
 COPY image/startwm.sh /etc/xrdp/startwm.sh
